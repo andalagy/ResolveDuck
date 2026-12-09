@@ -1,8 +1,8 @@
 <Window x:Class="ResolveDuck.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="ResolveDuck" Icon="Assets/ResolveDuck.ico"
-        Width="690" Height="675" MinWidth="560" MinHeight="548"
+        Title="ResolveDuck"
+        Width="690" Height="675" MinWidth="480" MinHeight="415"
         Background="{StaticResource Canvas}" Foreground="{StaticResource Text}"
         FontFamily="Segoe UI" FontSize="13" WindowStartupLocation="CenterScreen"
         UseLayoutRounding="True" SnapsToDevicePixels="True">
@@ -17,7 +17,7 @@
         <DockPanel LastChildFill="True" Margin="0,0,0,17">
             <ToggleButton x:Name="Master" DockPanel.Dock="Right" Style="{StaticResource Switch}" Click="SettingsChanged"
                           AutomationProperties.Name="Enable ResolveDuck" VerticalAlignment="Center" />
-            <Image Source="Assets/ResolveDuck.ico" Width="42" Height="42" DockPanel.Dock="Left" Margin="0,0,10,0" />
+            <Image Source="{StaticResource ResolveDuckLogo}" Width="42" Stretch="Uniform" Height="42" DockPanel.Dock="Left" Margin="0,0,10,0" />
             <StackPanel VerticalAlignment="Center">
                 <TextBlock Text="ResolveDuck" FontSize="25" FontWeight="SemiBold" />
                 <TextBlock Text="Media control for DaVinci Resolve" Style="{StaticResource Subtle}" />
@@ -120,29 +120,39 @@
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="0,13,4,0">
                         <TextBlock Text="Resolve playback detector" Style="{StaticResource Heading}" Margin="0,0,0,7" />
+                        <RadioButton x:Name="HybridMode" GroupName="DetectionMode" Content="Hybrid — Automatic (recommended)"
+                                     Click="SettingsChanged" Margin="0,0,0,5" />
                         <RadioButton x:Name="MenuMode" GroupName="DetectionMode" Content="Workspace script · Free and Studio"
                                      Click="SettingsChanged" Margin="0,0,0,5" />
                         <RadioButton x:Name="StudioMode" GroupName="DetectionMode" Content="Local scripting · Studio"
                                      Click="SettingsChanged" Margin="0,0,0,5" />
                         <RadioButton x:Name="ScreenMode" GroupName="DetectionMode" Content="Screen transport indicator · no scripting"
                                      Click="SettingsChanged" Margin="0,0,0,10" />
-                        <Border x:Name="MenuSettings" Style="{StaticResource Card}">
+                        <Border x:Name="HybridSettings" Style="{StaticResource Card}" Margin="0,0,0,8">
+                            <StackPanel>
+                                <TextBlock Text="Uses Studio Local scripting or the Workspace script and automatically reads the calibrated controls when the API is busy."
+                                           Style="{StaticResource Subtle}" Margin="0,0,0,8" />
+                                <Button Content="Install Workspace script" Click="InstallScript" HorizontalAlignment="Left" />
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="MenuSettings" Margin="0,0,0,8" Style="{StaticResource Card}">
                             <StackPanel>
                                 <TextBlock Text="Install the per-user Lua script. Open a timeline in Resolve and run Workspace → Scripts → ResolveDuck each time Resolve starts."
                                            Style="{StaticResource Subtle}" Margin="0,0,0,9" />
                                 <Button Content="Install Resolve script" Click="InstallScript" HorizontalAlignment="Left" />
                             </StackPanel>
                         </Border>
-                        <Border x:Name="StudioSettings" Style="{StaticResource Card}" Visibility="Collapsed">
+                        <Border x:Name="StudioSettings" Margin="0,0,0,8" Style="{StaticResource Card}" Visibility="Collapsed">
                             <TextBlock Text="In Resolve Studio, set Preferences → System → General → External scripting using to Local. ResolveDuck connects while Studio is running."
                                        Style="{StaticResource Subtle}" />
                         </Border>
-                        <Border x:Name="ScreenSettings" Style="{StaticResource Card}" Visibility="Collapsed">
+                        <Border Style="{StaticResource Card}">
                             <StackPanel>
-                                <TextBlock Text="Calibrate the Play button in Resolve’s timeline viewer. Keep the same layout and leave Resolve in the foreground."
+                                <TextBlock Text="Calibrate the timeline viewer’s Play button for automatic fallback. Calibrate Reverse Play to detect reverse playback while scripting is busy. Keep the same layout and leave Resolve in the foreground."
                                            Style="{StaticResource Subtle}" Margin="0,0,0,8" />
                                 <WrapPanel>
                                     <Button x:Name="CalibrateButton" Content="Calibrate Play button" Click="BeginCalibration" Margin="0,0,7,4" />
+                                    <Button x:Name="CalibrateReverseButton" Content="Calibrate Reverse Play" Click="BeginCalibration" Margin="0,0,7,4" />
                                     <Button x:Name="ClearCalibrationButton" Content="Clear calibration" Click="ClearCalibration"
                                             Margin="0,0,7,4" />
                                     <Button x:Name="CancelCalibrateButton" Content="Cancel" Click="CancelCalibration"
@@ -202,13 +212,22 @@
                     </Grid.RowDefinitions>
                     <DockPanel Margin="0,0,0,7">
                         <Button DockPanel.Dock="Right" Content="Copy" Click="CopyLog" Margin="7,0,0,0" />
+                        <Button x:Name="ProbeButton" DockPanel.Dock="Right" Content="Probe UI Automation"
+                                Click="ProbeAccessibility" Margin="7,0,0,0" />
                         <Button DockPanel.Dock="Right" Content="Open log folder" Click="OpenLog" />
                         <TextBlock Text="Activity log" Style="{StaticResource Heading}" VerticalAlignment="Center" />
                     </DockPanel>
+                    <Grid Grid.Row="1">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <TextBlock x:Name="DiagnosticSignals" Style="{StaticResource Subtle}" Margin="0,0,0,6" />
                     <TextBox Grid.Row="1" x:Name="LogText" IsReadOnly="True" Background="{StaticResource Panel}"
                              Foreground="{StaticResource Text}" BorderBrush="{StaticResource Rule}" Padding="9"
                              FontFamily="Cascadia Mono, Consolas" FontSize="12"
                              TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Diagnostic log" />
+                    </Grid>
                 </Grid>
             </TabItem>
         </TabControl>

@@ -6,13 +6,22 @@ using ResolveDuck.Core;
 
 namespace ResolveDuck.App.Resolve;
 
-internal sealed class ScriptBridge(string prefix, Func<bool> selected, Action<string> log)
+internal sealed class ScriptBridge(string name, string prefix, Func<bool> selected, Action<string> log)
 {
-    internal sealed record Reading(BridgeSample Sample, TimeSpan At);
-
+    internal sealed record Reading(BridgeSample Sample, TimeSpan At, TimeSpan Latency, string Raw);
+    internal sealed record Request(TimeSpan Started, string Method, TimeSpan MethodStarted);
     private static readonly byte[] SampleCommand = [(byte)'s'];
+    internal static readonly TimeSpan ResponseBudget = TimeSpan.FromMilliseconds(120);
+
     private Reading? _latest;
+    private Request? _pending;
+    private bool _connected;
+    private string _timings = "";
+    internal string Name => name;
     internal Reading? Latest => Volatile.Read(ref _latest);
+    internal Request? Pending => Volatile.Read(ref _pending);
+    internal bool Connected => Volatile.Read(ref _connected);
+    internal string Timings => Volatile.Read(ref _timings);
 
     internal async Task RunAsync(CancellationToken stop)
     {
@@ -31,26 +40,43 @@ internal sealed class ScriptBridge(string prefix, Func<bool> selected, Action<st
                 await Task.WhenAll(commandsReady, samplesReady).ConfigureAwait(false);
 
                 var context = $"{prefix}/{++generation}";
-                log("Resolve script connected");
-                using var reader = new StreamReader(samples, Encoding.ASCII, false, 512, leaveOpen: true);
+                Volatile.Write(ref _connected, true);
+                log($"{name} scripting worker connected");
+                using var reader = new StreamReader(samples, Encoding.UTF8, false, 512, leaveOpen: true);
                 while (!stop.IsCancellationRequested)
                 {
                     var started = Clock.Now;
-                    using var requestDeadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
-                    requestDeadline.CancelAfter(500);
-                    await commands.WriteAsync(SampleCommand, requestDeadline.Token).ConfigureAwait(false);
+                    Volatile.Write(ref _pending, new Request(started, "timeline sample", started));
+                    await commands.WriteAsync(SampleCommand, stop).ConfigureAwait(false);
 
-                    var line = await reader.ReadLineAsync(requestDeadline.Token).ConfigureAwait(false);
-                    if (line is null)
+                    // Keep this one read alive through a busy period. Cancelling it on the
+                    // response budget would also discard the first sample after playback.
+                    var response = ReadResponseAsync(reader, context, started, stop);
+                    var elapsed = Clock.Now - started;
+                    if (await Task.WhenAny(response, Task.Delay(
+                        elapsed < ResponseBudget ? ResponseBudget - elapsed : TimeSpan.Zero, stop))
+                        .ConfigureAwait(false) != response && !stop.IsCancellationRequested)
+                    {
+                        var pending = Pending;
+                        log($"{name} API soft timeout · {pending?.Method ?? "timeline sample"}" +
+                            $" · {Clock.Now.Subtract(started).TotalMilliseconds:F0} ms elapsed");
+                    }
+
+                    var reading = await response.ConfigureAwait(false);
+                    if (reading is null)
                     {
                         break;
                     }
 
-                    var at = Clock.Now;
-                    var sample = BridgeProtocol.Read(line, context);
-                    Volatile.Write(ref _latest, new Reading(sample, at));
-                    var spacing = selected() && sample.Point is not null ? 20 : 200;
-                    var remaining = TimeSpan.FromMilliseconds(spacing) - (at - started);
+                    Volatile.Write(ref _latest, reading);
+                    Volatile.Write(ref _pending, null);
+                    if (reading.Latency >= ResponseBudget)
+                    {
+                        log($"{name} API responded after {reading.Latency.TotalMilliseconds:F0} ms");
+                    }
+
+                    var spacing = selected() && reading.Sample.Point is not null ? 20 : 200;
+                    var remaining = TimeSpan.FromMilliseconds(spacing) - (Clock.Now - started);
                     if (remaining > TimeSpan.Zero)
                     {
                         await Task.Delay(remaining, stop).ConfigureAwait(false);
@@ -63,14 +89,56 @@ internal sealed class ScriptBridge(string prefix, Func<bool> selected, Action<st
             }
             catch (Exception error) when (error is IOException or OperationCanceledException or UnauthorizedAccessException)
             {
-                log($"Resolve script connection ended ({error.GetType().Name})");
-                await Task.Delay(250, stop).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                log($"{name} scripting connection ended ({error.GetType().Name})");
             }
             finally
             {
+                Volatile.Write(ref _connected, false);
                 Volatile.Write(ref _latest, null);
+                Volatile.Write(ref _pending, null);
+                Volatile.Write(ref _timings, "");
             }
+
+            await Task.Delay(250, stop).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
+    }
+
+    private async Task<Reading?> ReadResponseAsync(StreamReader reader, string context,
+        TimeSpan started, CancellationToken stop)
+    {
+        List<string> timings = [];
+        while (await reader.ReadLineAsync(stop).ConfigureAwait(false) is { } line)
+        {
+            var now = Clock.Now;
+            var fields = line.Split('\t', 3);
+            if (fields.Length >= 2 && fields[1].Length <= 32 && fields[1].All(char.IsAsciiLetter))
+            {
+                var method = fields[1];
+                switch (fields[0])
+                {
+                    case "BEGIN":
+                        Volatile.Write(ref _pending, new Request(started, method, now));
+                        continue;
+                    case "END" or "ERR":
+                        if (Pending is { } pending && method == pending.Method)
+                        {
+                            var duration = (now - pending.MethodStarted).TotalMilliseconds;
+                            timings.Add($"{method} {duration:F1} ms");
+                            if (fields[0] == "ERR")
+                            {
+                                log($"{name} API exception · {method} · {duration:F1} ms · {fields.ElementAtOrDefault(2)}");
+                            }
+                        }
+
+                        continue;
+                }
+            }
+
+            Volatile.Write(ref _timings, string.Join(" / ", timings));
+            return new Reading(BridgeProtocol.Read(line, context), now, now - started, line);
+        }
+
+        return null;
     }
 
     internal static string ScriptWithPrefix(string pipePrefix)

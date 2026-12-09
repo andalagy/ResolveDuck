@@ -10,5 +10,6 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
     <ProjectReference Include="../../src/ResolveDuck.Core/ResolveDuck.Core.csproj" />
     <Using Include="Xunit" />
+    <Compile Include="../../src/ResolveDuck.App/Resolve/ScriptBridge.cs" Link="ScriptBridge.cs" />
   </ItemGroup>
 </Project>

@@ -24,6 +24,8 @@ public partial class MainWindow : Window
     private readonly LocalFiles _files;
     private readonly ResolveEngine _engine;
     private readonly Forms.NotifyIcon _tray;
+    private readonly ResolveKeyboard _keyboard;
+    private readonly WindowIcons _icons = new();
     private readonly DispatcherTimer _update;
     private readonly DispatcherTimer _save;
     private readonly ScreenCapture _calibrationCapture = new();
@@ -40,6 +42,7 @@ public partial class MainWindow : Window
     private DateTimeOffset _noticeExpires;
     private AppRow[] _shownApps = [];
     private int _calibrationStep;
+    private bool _calibratingReverse;
     private TimeSpan _calibrationExpires;
     private ScreenCapture.Location? _location;
     private byte[]? _stoppedSample;
@@ -53,6 +56,7 @@ public partial class MainWindow : Window
         Master.IsChecked = _settings.Enabled;
         PauseMode.IsChecked = _settings.Mode == MediaMode.PauseResume;
         DuckMode.IsChecked = _settings.Mode == MediaMode.VolumeDucking;
+        HybridMode.IsChecked = _settings.Detection == DetectionMode.HybridAutomatic;
         MenuMode.IsChecked = _settings.Detection == DetectionMode.MenuScript;
         StudioMode.IsChecked = _settings.Detection == DetectionMode.StudioLocal;
         ScreenMode.IsChecked = _settings.Detection == DetectionMode.ScreenIndicator;
@@ -64,6 +68,7 @@ public partial class MainWindow : Window
         HotkeyEnabled.IsChecked = _settings.ShortcutEnabled;
 
         _engine = new ResolveEngine(files, _settings);
+        _keyboard = new ResolveKeyboard(_engine.ObserveShortcut);
         _traySuspend = new Forms.ToolStripMenuItem("Suspend");
         _traySuspend.Click += (_, _) => Dispatch(() => ToggleSuspend(this, new RoutedEventArgs()));
         _tray = CreateTray();
@@ -81,6 +86,8 @@ public partial class MainWindow : Window
 
     internal void Start(bool trayOnly)
     {
+        Width = Math.Min(Width, Math.Max(MinWidth, SystemParameters.WorkArea.Width));
+        Height = Math.Min(Height, Math.Max(MinHeight, SystemParameters.WorkArea.Height));
         _hwnd = new WindowInteropHelper(this).EnsureHandle();
         HwndSource.FromHwnd(_hwnd)?.AddHook(HandleMessage);
         var dark = 1;
@@ -90,6 +97,12 @@ public partial class MainWindow : Window
         }
 
         ConfigureSuspendShortcut();
+        UpdateIcons();
+        if (!_keyboard.Register(_hwnd))
+        {
+            _files.Log("Raw Input registration failed · visual confirmation remains active");
+        }
+
         if (!trayOnly)
         {
             Show();
@@ -104,18 +117,31 @@ public partial class MainWindow : Window
         items.Items.Add(new Forms.ToolStripSeparator());
         items.Items.Add("Exit", null, (_, _) => Dispatch(() => _ = ExitAsync()));
 
-        var resource = Application.GetResourceStream(new Uri("/ResolveDuck;component/Assets/ResolveDuck.ico", UriKind.Relative));
-        using var stream = resource.Stream;
-        using var icon = new System.Drawing.Icon(stream);
         var tray = new Forms.NotifyIcon
         {
-            Icon = (System.Drawing.Icon)icon.Clone(),
+            Icon = WindowIcons.TrayIcon(),
             ContextMenuStrip = items,
             Text = "ResolveDuck",
             Visible = true
         };
         tray.DoubleClick += (_, _) => Dispatch(ShowFromTray);
         return tray;
+    }
+
+    private void UpdateIcons()
+    {
+        var workArea = Forms.Screen.FromHandle(_hwnd).WorkingArea;
+        var scale = WindowIcons.Dpi(_hwnd) / 96d;
+        if (WindowState == WindowState.Normal)
+        {
+            Width = Math.Min(Width, Math.Max(MinWidth, workArea.Width / scale));
+            Height = Math.Min(Height, Math.Max(MinHeight, workArea.Height / scale));
+        }
+
+        _icons.Apply(_hwnd);
+        var previous = _tray.Icon;
+        _tray.Icon = WindowIcons.TrayIcon();
+        previous?.Dispose();
     }
 
     private void Dispatch(Action action) => Dispatcher.BeginInvoke(action);
@@ -156,7 +182,8 @@ public partial class MainWindow : Window
         }
 
         var detection = ScreenMode.IsChecked == true ? DetectionMode.ScreenIndicator :
-            StudioMode.IsChecked == true ? DetectionMode.StudioLocal : DetectionMode.MenuScript;
+            StudioMode.IsChecked == true ? DetectionMode.StudioLocal :
+            MenuMode.IsChecked == true ? DetectionMode.MenuScript : DetectionMode.HybridAutomatic;
         var start = AtLogon.IsChecked == true;
         if (start != _settings.StartWithWindows)
         {
@@ -173,6 +200,7 @@ public partial class MainWindow : Window
         }
 
         var priorShortcut = _settings.ShortcutEnabled;
+        var priorDetection = _settings.Detection;
         ChangeSettings(_settings with
         {
             Enabled = Master.IsChecked == true,
@@ -190,7 +218,7 @@ public partial class MainWindow : Window
             ConfigureSuspendShortcut();
         }
 
-        if (detection != DetectionMode.ScreenIndicator && _calibrationStep != 0)
+        if (detection != priorDetection && _calibrationStep != 0)
         {
             FinishCalibration();
         }
@@ -246,16 +274,20 @@ public partial class MainWindow : Window
         PauseDelayLabel.Text = $"{_settings.PauseDelay} ms";
         ResumeDelayLabel.Text = $"{_settings.ResumeDelay} ms";
         DuckingLevel.Visibility = _settings.Mode == MediaMode.VolumeDucking ? Visibility.Visible : Visibility.Collapsed;
+        HybridSettings.Visibility = _settings.Detection == DetectionMode.HybridAutomatic ? Visibility.Visible : Visibility.Collapsed;
         MenuSettings.Visibility = _settings.Detection == DetectionMode.MenuScript ? Visibility.Visible : Visibility.Collapsed;
         StudioSettings.Visibility = _settings.Detection == DetectionMode.StudioLocal ? Visibility.Visible : Visibility.Collapsed;
-        ScreenSettings.Visibility = _settings.Detection == DetectionMode.ScreenIndicator ? Visibility.Visible : Visibility.Collapsed;
         AppHint.Text = _settings.Mode == MediaMode.PauseResume
             ? "Select the Windows media apps ResolveDuck may pause."
             : "Select the Windows audio sessions ResolveDuck may turn down.";
-        ClearCalibrationButton.IsEnabled = _settings.Calibration is not null && _calibrationStep == 0;
+        CalibrateReverseButton.IsEnabled = _settings.Calibration is not null && _calibrationStep == 0;
+        ClearCalibrationButton.IsEnabled = (_settings.Calibration is not null || _settings.ReverseCalibration is not null) &&
+            _calibrationStep == 0;
         if (_calibrationStep == 0)
         {
-            CalibrationHelp.Text = _settings.Calibration is null ? "No calibration saved." : "Calibration saved.";
+            var forward = _settings.Calibration is null ? "Forward needed" : "Forward saved";
+            var reverse = _settings.ReverseCalibration is null ? "Reverse optional" : "Reverse saved";
+            CalibrationHelp.Text = $"{forward} · {reverse}";
         }
     }
 
@@ -300,6 +332,7 @@ public partial class MainWindow : Window
         RefreshApps(_engine.Apps);
         if (LogText.IsVisible)
         {
+            DiagnosticSignals.Text = status.Signals;
             var text = _files.RecentLog();
             if (LogText.Text != text)
             {
@@ -387,6 +420,22 @@ public partial class MainWindow : Window
 
     private nint HandleMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
+        if (!_exiting && message == ResolveKeyboard.InputMessage)
+        {
+            _keyboard.Observe(lParam);
+        }
+
+        if (!_exiting && message is 0x02e0 or 0x007e)
+        {
+            Dispatch(() =>
+            {
+                if (!_exiting)
+                {
+                    UpdateIcons();
+                }
+            });
+        }
+
         if (message == HotkeyMessage && !_exiting)
         {
             switch (wParam.ToInt32())
@@ -426,13 +475,16 @@ public partial class MainWindow : Window
             return;
         }
 
+        _calibratingReverse = ReferenceEquals(sender, CalibrateReverseButton);
         _engine.Calibrating = true;
         CalibrateButton.IsEnabled = false;
+        CalibrateReverseButton.IsEnabled = false;
         ClearCalibrationButton.IsEnabled = false;
         CancelCalibrateButton.Visibility = Visibility.Visible;
         _calibrationStep = 1;
         _calibrationExpires = Clock.Now + TimeSpan.FromSeconds(90);
-        CalibrationHelp.Text = "1 of 3. Stop the timeline. Hover over the timeline viewer’s Play button and press Ctrl+Alt+F10.";
+        var button = _calibratingReverse ? "Reverse Play" : "Play";
+        CalibrationHelp.Text = $"1 of 3. Stop the timeline. Point at the timeline viewer’s {button} button and press Ctrl+Alt+F10.";
     }
 
     private void CaptureCalibrationStep()
@@ -459,7 +511,8 @@ public partial class MainWindow : Window
                 }
 
                 _calibrationStep = 3;
-                CalibrationMessage("3 of 3. Start timeline playback with Space. While it plays, press Ctrl+Alt+F10 to finish.");
+                var playback = _calibratingReverse ? "Start reverse playback with J." : "Start forward playback with Space.";
+                CalibrationMessage($"3 of 3. {playback} While it plays, press Ctrl+Alt+F10 to finish.");
                 break;
             case 3:
                 var location = _location!.Value;
@@ -473,7 +526,8 @@ public partial class MainWindow : Window
                 var calibration = new ScreenCalibration(location.X, location.Y, location.Width, location.Height,
                     location.Dpi, _stoppedSample!, playing);
                 FinishCalibration();
-                ChangeSettings(_settings with { Calibration = calibration });
+                ChangeSettings(_calibratingReverse ? _settings with { ReverseCalibration = calibration }
+                    : _settings with { Calibration = calibration });
                 Notify("Screen calibration saved", showInTray: true);
                 break;
         }
@@ -489,7 +543,7 @@ public partial class MainWindow : Window
 
     private void ClearCalibration(object sender, RoutedEventArgs args)
     {
-        ChangeSettings(_settings with { Calibration = null });
+        ChangeSettings(_settings with { Calibration = null, ReverseCalibration = null });
         Notify("Screen calibration cleared");
     }
 
@@ -503,6 +557,23 @@ public partial class MainWindow : Window
         CancelCalibrateButton.Visibility = Visibility.Collapsed;
         _engine.Calibrating = false;
         RefreshSettingsUi();
+    }
+
+    private async void ProbeAccessibility(object sender, RoutedEventArgs args)
+    {
+        ProbeButton.IsEnabled = false;
+        try
+        {
+            _files.Log(await AccessibilityProbe.RunAsync());
+        }
+        catch (Exception error)
+        {
+            _files.Log($"UI Automation probe · {error.GetType().Name}");
+        }
+        finally
+        {
+            ProbeButton.IsEnabled = true;
+        }
     }
 
     private void CopyLog(object sender, RoutedEventArgs args)
@@ -574,6 +645,8 @@ public partial class MainWindow : Window
             UnregisterHotKey(_hwnd, CalibrationHotkey);
         }
 
+        _keyboard.Unregister();
+        _icons.Dispose();
         _tray.Visible = false;
         var icon = _tray.Icon;
         _tray.ContextMenuStrip?.Dispose();

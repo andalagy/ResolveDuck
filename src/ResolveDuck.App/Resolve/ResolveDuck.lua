@@ -22,43 +22,57 @@ local previousProject, previousTimeline, rate
 local nextRateRead = 0
 local sampleNumber = 0
 
+-- Report progress before each native call so the host can identify a stalled method.
+-- Measure wall time on the host. Lua os.clock reports CPU time, which is misleading here.
+local function call(method, fn)
+    assert(samples:write("BEGIN\t" .. method .. "\n"))
+    local ok, value = pcall(fn)
+    if not ok then
+        local message = tostring(value):gsub("[%c]", " "):sub(1, 180)
+        assert(samples:write("ERR\t" .. method .. "\t" .. message .. "\n"))
+        error("Resolve API call failed", 0)
+    end
+    assert(samples:write("END\t" .. method .. "\n"))
+    return value
+end
+
 local function read_timeline()
     if not resolveApp then
-        resolveApp = bmd.scriptapp("Resolve")
+        resolveApp = call("ScriptApp", function() return bmd.scriptapp("Resolve") end)
         if not resolveApp then
             return "NO_RESOLVE"
         end
     end
 
-    projectManager = projectManager or resolveApp:GetProjectManager()
-    local project = projectManager and projectManager:GetCurrentProject()
-    local timeline = project and project:GetCurrentTimeline()
+    projectManager = projectManager or call("GetProjectManager", function() return resolveApp:GetProjectManager() end)
+    local project = projectManager and call("GetCurrentProject", function() return projectManager:GetCurrentProject() end)
+    local timeline = project and call("GetCurrentTimeline", function() return project:GetCurrentTimeline() end)
     if not timeline then
         return "NO_TIMELINE"
     end
 
-    local page = resolveApp:GetCurrentPage()
+    local page = call("GetCurrentPage", function() return resolveApp:GetCurrentPage() end)
     if not pages[page] then
         return "PAGE"
     end
 
-    local projectId = project:GetUniqueId()
-    local timelineId = timeline:GetUniqueId()
+    local projectId = call("GetProjectId", function() return project:GetUniqueId() end)
+    local timelineId = call("GetTimelineId", function() return timeline:GetUniqueId() end)
     if not projectId or not timelineId then
         return "READ_ERROR"
     end
 
     sampleNumber = sampleNumber + 1
     if projectId ~= previousProject or timelineId ~= previousTimeline or sampleNumber >= nextRateRead then
-        rate = timeline:GetSetting("timelineFrameRate")
+        rate = call("GetTimelineRate", function() return timeline:GetSetting("timelineFrameRate") end)
         if not rate or rate == "" then
-            rate = project:GetSetting("timelineFrameRate")
+            rate = call("GetProjectRate", function() return project:GetSetting("timelineFrameRate") end)
         end
         previousProject, previousTimeline = projectId, timelineId
         nextRateRead = sampleNumber + 40
     end
 
-    local timecode = timeline:GetCurrentTimecode()
+    local timecode = call("GetCurrentTimecode", function() return timeline:GetCurrentTimecode() end)
     if not timecode or timecode == "" or not rate or rate == "" then
         return "READ_ERROR"
     end

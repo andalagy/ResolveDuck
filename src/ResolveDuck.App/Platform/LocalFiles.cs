@@ -11,7 +11,8 @@ internal enum DetectionMode
 {
     MenuScript,
     StudioLocal,
-    ScreenIndicator
+    ScreenIndicator,
+    HybridAutomatic
 }
 
 internal sealed record ScreenCalibration(int X, int Y, int Width, int Height, uint Dpi,
@@ -23,13 +24,14 @@ internal sealed record Settings
     public bool StartWithWindows { get; init; }
     public bool MinimizeToTray { get; init; } = true;
     public bool ShortcutEnabled { get; init; } = true;
-    public DetectionMode Detection { get; init; }
+    public DetectionMode Detection { get; init; } = DetectionMode.HybridAutomatic;
     public MediaMode Mode { get; init; }
     public int DuckVolume { get; init; } = 18;
     public int PauseDelay { get; init; }
     public int ResumeDelay { get; init; } = 160;
     public string[] SelectedApps { get; init; } = [];
     public ScreenCalibration? Calibration { get; init; }
+    public ScreenCalibration? ReverseCalibration { get; init; }
 }
 
 internal sealed class LocalFiles
@@ -58,23 +60,17 @@ internal sealed class LocalFiles
             if (File.Exists(SettingsPath) &&
                 JsonSerializer.Deserialize<Settings>(File.ReadAllText(SettingsPath)) is { } stored)
             {
-                var calibration = stored.Calibration;
-                if (calibration is not null &&
-                    (calibration.Dpi == 0 || !ScreenIndicator.CanCalibrate(calibration.Stopped, calibration.Playing)))
-                {
-                    calibration = null;
-                }
-
                 return stored with
                 {
                     Mode = Enum.IsDefined(stored.Mode) ? stored.Mode : MediaMode.PauseResume,
-                    Detection = Enum.IsDefined(stored.Detection) ? stored.Detection : DetectionMode.MenuScript,
+                    Detection = Enum.IsDefined(stored.Detection) ? stored.Detection : DetectionMode.HybridAutomatic,
                     DuckVolume = Math.Clamp(stored.DuckVolume, 0, 100),
                     PauseDelay = Math.Clamp(stored.PauseDelay, 0, 2_000),
                     ResumeDelay = Math.Clamp(stored.ResumeDelay, 0, 2_000),
                     SelectedApps = stored.SelectedApps?.Where(key => !string.IsNullOrWhiteSpace(key))
                         .Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? [],
-                    Calibration = calibration
+                    Calibration = ValidateCalibration(stored.Calibration),
+                    ReverseCalibration = ValidateCalibration(stored.ReverseCalibration)
                 };
             }
         }
@@ -85,6 +81,10 @@ internal sealed class LocalFiles
 
         return new Settings();
     }
+
+    private static ScreenCalibration? ValidateCalibration(ScreenCalibration? calibration) =>
+        calibration is { Dpi: > 0 } && ScreenIndicator.CanCalibrate(calibration.Stopped, calibration.Playing)
+            ? calibration : null;
 
     internal void Save(Settings settings)
     {

@@ -19,6 +19,41 @@
         <SolidColorBrush x:Key="{x:Static SystemColors.WindowTextBrushKey}" Color="#F3EFF4" />
         <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="#834D50" />
 
+        <!-- The header is drawn in DIPs from the same 256-unit design as the Windows icon. -->
+        <DrawingImage x:Key="ResolveDuckLogo">
+            <DrawingImage.Drawing>
+                <DrawingGroup>
+                    <GeometryDrawing Brush="Transparent" Geometry="M 0,0 H 256 V 256 H 0 Z" />
+                    <GeometryDrawing Brush="#71434D">
+                        <GeometryDrawing.Geometry><RectangleGeometry Rect="5,5,246,246" RadiusX="57" RadiusY="57" /></GeometryDrawing.Geometry>
+                    </GeometryDrawing>
+                    <GeometryDrawing Brush="#2C2230">
+                        <GeometryDrawing.Geometry><RectangleGeometry Rect="11,11,234,234" RadiusX="51" RadiusY="51" /></GeometryDrawing.Geometry>
+                    </GeometryDrawing>
+                    <GeometryDrawing Brush="#362630">
+                        <GeometryDrawing.Geometry><RectangleGeometry Rect="21,21,214,214" RadiusX="45" RadiusY="45" /></GeometryDrawing.Geometry>
+                    </GeometryDrawing>
+                    <GeometryDrawing Brush="#F18B7D">
+                        <GeometryDrawing.Geometry><EllipseGeometry Center="117,159" RadiusX="67" RadiusY="44" /></GeometryDrawing.Geometry>
+                    </GeometryDrawing>
+                    <GeometryDrawing Brush="#F18B7D" Geometry="M 53,141 L 37,112 94,127 94,160 Z" />
+                    <GeometryDrawing Brush="#FFD0B9">
+                        <GeometryDrawing.Geometry><EllipseGeometry Center="153,95.5" RadiusX="38" RadiusY="40.5" /></GeometryDrawing.Geometry>
+                    </GeometryDrawing>
+                    <GeometryDrawing Brush="#F7A56E" Geometry="M 181,84 L 222,99 183,112 Z" />
+                    <GeometryDrawing Brush="#342630">
+                        <GeometryDrawing.Geometry><EllipseGeometry Center="164.5,84.5" RadiusX="5.5" RadiusY="5.5" /></GeometryDrawing.Geometry>
+                    </GeometryDrawing>
+                    <GeometryDrawing Brush="#362630">
+                        <GeometryDrawing.Geometry><RectangleGeometry Rect="92,149,14,29" RadiusX="4" RadiusY="4" /></GeometryDrawing.Geometry>
+                    </GeometryDrawing>
+                    <GeometryDrawing Brush="#362630">
+                        <GeometryDrawing.Geometry><RectangleGeometry Rect="115,149,14,29" RadiusX="4" RadiusY="4" /></GeometryDrawing.Geometry>
+                    </GeometryDrawing>
+                </DrawingGroup>
+            </DrawingImage.Drawing>
+        </DrawingImage>
+
         <Style TargetType="TextBlock">
             <Setter Property="Foreground" Value="{StaticResource Text}" />
             <Setter Property="TextWrapping" Value="Wrap" />

@@ -7,6 +7,8 @@ local passed = 0
 local function scenario(name, inputs, expected, use_global)
     local output = {}
     local closed = 0
+    local active_call
+    local exceptions = 0
     local sample = 0
     local setting_reads = 0
     local function current() return inputs[sample] end
@@ -49,7 +51,23 @@ local function scenario(name, inputs, expected, use_global)
         ["\\\\.\\pipe\\fixture-samples"] = {
             open_mode = "r+b", setvbuf = unbuffered, close = close,
             write = function(self, line)
-                output[#output + 1] = line
+                local started = line:match("^BEGIN\t(%a+)\n$")
+                local finished = line:match("^END\t(%a+)\n$")
+                local failed = line:match("^ERR\t(%a+)\t[^\n]+\n$")
+                if started then
+                    assert(not active_call)
+                    active_call = started
+                elseif finished or failed then
+                    assert(finished == active_call or failed == active_call)
+                    if failed then
+                        assert(failed == "GetCurrentTimecode")
+                        exceptions = exceptions + 1
+                    end
+                    active_call = nil
+                else
+                    assert(not active_call)
+                    output[#output + 1] = line
+                end
                 return self
             end
         },
@@ -87,6 +105,11 @@ local function scenario(name, inputs, expected, use_global)
         assert(output[i] == record .. "\n", name .. ": expected " .. record .. " but got " .. output[i])
     end
     assert(closed == 2, name .. ": connections did not close")
+    local expected_errors = 0
+    for _, input in ipairs(inputs) do
+        if input.api_error then expected_errors = expected_errors + 1 end
+    end
+    assert(exceptions == expected_errors, name .. ": unexpected API exception count")
     passed = passed + 1
     print("PASS " .. name)
     return setting_reads

@@ -115,7 +115,7 @@ internal sealed class StudioScript(string prefix, Func<bool> selected, Func<bool
         }
     }
 
-    private static Process? FindResolve()
+    internal static Process? FindResolve()
     {
         using var app = Process.GetCurrentProcess();
         Process? candidate = null;

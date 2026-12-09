@@ -177,19 +177,26 @@ internal sealed class ScreenCapture
     private static extern nint WindowFromPoint(Point point);
 }
 
+internal sealed record TransportHint(TransportKey Key, nint Window, TimeSpan At);
+internal readonly record struct ScreenReading(TimelineActivity Activity, TimelineActivity Forward,
+    TimelineActivity? Reverse, bool ShortcutConfirmed, bool DualCalibration, string Status);
+
 internal sealed class ScreenPlayback
 {
     private readonly ScreenCapture _capture = new();
     private readonly IndicatorDebouncer _debounce = new();
     private TimeSpan _nextCapture;
-    private (TimelineActivity Activity, string Status) _last;
+    private ScreenReading _last;
+    private nint _lastWindow;
+    private TimeSpan _indicatorChangedAt;
+    private TimelineActivity _lastIndicator;
 
-    internal (TimelineActivity Activity, string Status) Read(ScreenCalibration? calibration, TimeSpan now)
+    internal ScreenReading Read(ScreenCalibration? forward, ScreenCalibration? reverse,
+        TransportHint? hint, TimeSpan now)
     {
-        if (calibration is null)
+        if (forward is null && reverse is null)
         {
-            Reset();
-            return (TimelineActivity.Unavailable, "Screen calibration needed");
+            return Unavailable("Calibrate the timeline Play controls");
         }
 
         if (now < _nextCapture)
@@ -197,32 +204,56 @@ internal sealed class ScreenPlayback
             return _last;
         }
 
-        _nextCapture = now + TimeSpan.FromMilliseconds(25);
+        _nextCapture = now + TimeSpan.FromMilliseconds(24);
         if (_capture.ForegroundResolve() is not { } target)
         {
-            _debounce.Reset();
-            return _last = (TimelineActivity.Unavailable, "Bring Resolve to the foreground");
+            return Unavailable("Resolve is outside the foreground");
         }
 
-        if (target.Width != calibration.Width || target.Height != calibration.Height || target.Dpi != calibration.Dpi)
+        if (_lastWindow != target.Handle)
         {
+            _lastWindow = target.Handle;
             _debounce.Reset();
-            return _last = (TimelineActivity.Unavailable, "Resolve layout changed · recalibrate");
+            _lastIndicator = TimelineActivity.Unavailable;
         }
 
-        var patch = ScreenCapture.Capture(target, calibration.X, calibration.Y);
-        var classified = patch is not null
-            ? ScreenIndicator.Classify(patch, calibration.Stopped, calibration.Playing)
-            : TimelineActivity.Unavailable;
-        var activity = _debounce.Observe(classified, now);
-        return _last = (activity, activity == TimelineActivity.Unavailable
-            ? "Timeline Play indicator not recognized"
-            : "Connected · screen indicator");
+        var forwardState = ReadIndicator(target, forward);
+        var reverseState = reverse is null ? (TimelineActivity?)null : ReadIndicator(target, reverse);
+        var indicator = HybridTransport.CombineIndicators(forwardState, reverseState);
+        // A reverse-only calibration can confirm playback but cannot rule out forward playback.
+        if (indicator != _lastIndicator)
+        {
+            _lastIndicator = indicator;
+            _indicatorChangedAt = now;
+        }
+
+        var shortcut = hint is not null && hint.Window == target.Handle &&
+            hint.At <= _indicatorChangedAt && _indicatorChangedAt - hint.At <= TimeSpan.FromMilliseconds(225) &&
+            HybridTransport.Supports(hint.Key, indicator);
+        var activity = _debounce.Observe(indicator, now, shortcut);
+        return _last = new ScreenReading(activity, forwardState, reverseState, _debounce.ShortcutConfirmed,
+            Fits(target, forward) && Fits(target, reverse),
+            activity == TimelineActivity.Unavailable ? "Play controls unmatched or layout changed" : "Timeline controls matched");
     }
+
+    private ScreenReading Unavailable(string status)
+    {
+        _debounce.Reset();
+        _lastWindow = 0;
+        return _last = new(TimelineActivity.Unavailable, TimelineActivity.Unavailable, null, false, false, status);
+    }
+
+    private static bool Fits(ScreenCapture.Target target, ScreenCalibration? sample) =>
+        sample is not null && target.Dpi == sample.Dpi && target.Width == sample.Width && target.Height == sample.Height;
+
+    private static TimelineActivity ReadIndicator(ScreenCapture.Target target, ScreenCalibration? sample) =>
+        sample is not null && Fits(target, sample) && ScreenCapture.Capture(target, sample.X, sample.Y) is { } patch
+            ? ScreenIndicator.Classify(patch, sample.Stopped, sample.Playing)
+            : TimelineActivity.Unavailable;
 
     internal void Reset()
     {
-        _debounce.Reset();
         _nextCapture = TimeSpan.Zero;
+        Unavailable("Waiting for screen sample");
     }
 }

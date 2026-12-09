@@ -77,23 +77,38 @@ public sealed class IndicatorDebouncer
     private TimelineActivity _candidate;
     private TimelineActivity _current;
     private TimeSpan _candidateSince;
+    private int _observations;
 
-    public TimelineActivity Observe(TimelineActivity sample, TimeSpan now)
+    public bool ShortcutConfirmed { get; private set; }
+
+    public TimelineActivity Observe(TimelineActivity sample, TimeSpan now, bool shortcutSupports = false)
     {
         if (sample != _candidate)
         {
             _candidate = sample;
             _candidateSince = now;
+            _observations = 0;
         }
 
-        var wait = sample == TimelineActivity.Unavailable ? 95 : 48;
+        _observations++;
+        var fast = shortcutSupports && sample != TimelineActivity.Unavailable && _observations >= 2;
+        var wait = sample == TimelineActivity.Unavailable ? 95 : fast ? 20 : 48;
         if (now - _candidateSince >= TimeSpan.FromMilliseconds(wait))
         {
-            _current = sample;
+            if (_current != sample)
+            {
+                ShortcutConfirmed = fast;
+                _current = sample;
+            }
         }
 
         return _current;
     }
 
-    public void Reset() => _candidate = _current = TimelineActivity.Unavailable;
+    public void Reset()
+    {
+        _candidate = _current = TimelineActivity.Unavailable;
+        _observations = 0;
+        ShortcutConfirmed = false;
+    }
 }

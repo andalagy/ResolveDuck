@@ -6,7 +6,7 @@ using ResolveDuck.Core;
 
 namespace ResolveDuck.App;
 
-internal sealed record EngineStatus(TimelineActivity Activity, string Connection, bool Suspended);
+internal sealed record EngineStatus(TimelineActivity Activity, string Connection, bool Suspended, string Signals = "");
 
 internal sealed class ResolveEngine
 {
@@ -23,6 +23,7 @@ internal sealed class ResolveEngine
     private EngineStatus _status = new(TimelineActivity.Unavailable, "Connecting", false);
     private bool _suspended;
     private bool _calibrating;
+    private TransportHint? _hint;
 
     internal EngineStatus Status => Volatile.Read(ref _status);
     internal DetectedApp[] Apps => _media.Apps;
@@ -46,10 +47,10 @@ internal sealed class ResolveEngine
         _media = new MediaWorker(files.Log);
         _menuPrefix = $"ResolveDuck-{files.UserKey}-menu";
         var studioPrefix = $"ResolveDuck-{files.UserKey}-studio";
-        _menu = new ScriptBridge(_menuPrefix, () => Config.Options.Detection == DetectionMode.MenuScript, files.Log);
-        _studio = new ScriptBridge(studioPrefix, () => Config.Options.Detection == DetectionMode.StudioLocal, files.Log);
-        _fuScript = new StudioScript(studioPrefix, () => Config.Options.Detection == DetectionMode.StudioLocal,
-            () => _studio.Latest is not null, files.Log);
+        _menu = new ScriptBridge("Workspace", _menuPrefix,
+            () => Config.Options.Detection is DetectionMode.MenuScript or DetectionMode.HybridAutomatic, files.Log);
+        _studio = new ScriptBridge("Studio", studioPrefix, UseStudioWorker, files.Log);
+        _fuScript = new StudioScript(studioPrefix, UseStudioWorker, () => _studio.Connected, files.Log);
 
         _detectionTasks =
         [
@@ -59,6 +60,17 @@ internal sealed class ResolveEngine
             Task.Run(DetectAsync)
         ];
         _mediaTask = Task.Run(() => _media.RunAsync(() => Config.Options.Mode));
+    }
+
+    private bool UseStudioWorker() => Config.Options.Detection == DetectionMode.StudioLocal ||
+        (Config.Options.Detection == DetectionMode.HybridAutomatic && !_menu.Connected);
+
+    internal void ObserveShortcut(TransportKey key, nint window)
+    {
+        if (Config.Options.Detection == DetectionMode.HybridAutomatic)
+        {
+            Volatile.Write(ref _hint, new TransportHint(key, window, Clock.Now));
+        }
     }
 
     private Configuration Config => Volatile.Read(ref _configuration);
@@ -99,9 +111,13 @@ internal sealed class ResolveEngine
         var gate = new TransportGate();
         var previousDetection = Config.Options.Detection;
         ScreenCalibration? previousCalibration = null;
+        ScreenCalibration? previousReverse = null;
         ScriptBridge.Reading? lastReading = null;
         var previousActivity = TimelineActivity.Unavailable;
         string? lastConnection = null;
+        var lastDecision = default(TransportDecision);
+        var nextDiagnostics = TimeSpan.Zero;
+        string signals = "";
         Configuration? previousConfig = null;
         long previousEngagement = 0;
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(12));
@@ -113,7 +129,8 @@ internal sealed class ResolveEngine
                 var options = config.Options;
                 var now = Clock.Now;
                 var suspended = Suspended || Volatile.Read(ref _calibrating);
-                if (previousDetection != options.Detection || previousCalibration != options.Calibration)
+                if (previousDetection != options.Detection || previousCalibration != options.Calibration ||
+                    previousReverse != options.ReverseCalibration)
                 {
                     detector.Observe(null, now);
                     screen.Reset();
@@ -122,50 +139,62 @@ internal sealed class ResolveEngine
                     gate.Observe(TimelineActivity.Unavailable, false, now, TimeSpan.Zero, TimeSpan.Zero);
                     previousDetection = options.Detection;
                     previousCalibration = options.Calibration;
+                    previousReverse = options.ReverseCalibration;
                 }
 
-                string connection;
-                TimelineActivity activity;
-                if (options.Detection == DetectionMode.ScreenIndicator)
+                var bridge = options.Detection switch
                 {
-                    (activity, connection) = screen.Read(options.Calibration, now);
-                }
-                else
+                    DetectionMode.MenuScript => _menu,
+                    DetectionMode.StudioLocal => _studio,
+                    DetectionMode.HybridAutomatic => _menu.Connected ? _menu : _studio,
+                    _ => null
+                };
+                var reading = bridge?.Latest;
+                var pending = bridge?.Pending;
+                var busy = pending is not null && now - pending.Started >= ScriptBridge.ResponseBudget;
+                var fresh = !busy && reading?.Sample.Point is not null &&
+                    now - reading.At <= TimeSpan.FromMilliseconds(165);
+
+                if (!fresh)
                 {
-                    var reading = options.Detection == DetectionMode.StudioLocal ? _studio.Latest : _menu.Latest;
-                    if (reading is null || now - reading.At > TimeSpan.FromMilliseconds(240))
+                    if (lastReading is not null)
                     {
-                        connection = options.Detection == DetectionMode.StudioLocal
-                            ? "Waiting for Resolve Studio local scripting"
-                            : "Waiting for Resolve Workspace script";
                         previousActivity = detector.Observe(null, now);
                         lastReading = null;
                     }
-                    else
-                    {
-                        connection = reading.Sample.Status;
-                        if (!ReferenceEquals(reading, lastReading))
-                        {
-                            previousActivity = detector.Observe(reading.Sample.Point, reading.At);
-                            lastReading = reading;
-                        }
-                    }
-
-                    activity = previousActivity;
-                    if (options.Calibration is not null)
-                    {
-                        var visual = screen.Read(options.Calibration, now);
-                        if (visual.Activity != TimelineActivity.Unavailable)
-                        {
-                            activity = visual.Activity;
-                            connection = reading?.Sample.Point is not null && now - reading.At <= TimeSpan.FromMilliseconds(240)
-                                ? connection + " · screen transport"
-                                : "Connected · screen fallback";
-                        }
-                    }
+                }
+                else if (!ReferenceEquals(reading, lastReading))
+                {
+                    previousActivity = detector.Observe(reading!.Sample.Point, reading.At);
+                    lastReading = reading;
                 }
 
-                gate.Observe(activity, options.Enabled && !suspended, now,
+                var hint = options.Detection == DetectionMode.HybridAutomatic ? Volatile.Read(ref _hint) : null;
+                if (hint is not null && now - hint.At > TimeSpan.FromMilliseconds(275))
+                {
+                    hint = null;
+                }
+
+                var visual = screen.Read(options.Calibration, options.ReverseCalibration, hint, now);
+                var decision = HybridTransport.Decide(previousActivity, fresh, visual.Activity,
+                    visual.ShortcutConfirmed, visual.DualCalibration);
+                var connection = bridge is null ? visual.Status :
+                    ConnectionText(options, bridge, reading, busy, decision);
+
+                if (decision != lastDecision || connection != lastConnection || now >= nextDiagnostics)
+                {
+                    signals = Describe(bridge, reading, pending, busy, fresh, previousActivity, visual, hint, decision, now);
+                    nextDiagnostics = now + TimeSpan.FromMilliseconds(250);
+                }
+
+                if (decision != lastDecision || connection != lastConnection)
+                {
+                    _files.Log($"Transport {lastDecision.Activity} → {decision.Activity} · {connection} · {signals}");
+                    lastDecision = decision;
+                    lastConnection = connection;
+                }
+
+                gate.Observe(decision.Activity, options.Enabled && !suspended, now,
                     TimeSpan.FromMilliseconds(options.PauseDelay), TimeSpan.FromMilliseconds(options.ResumeDelay));
 
                 var engagement = gate.Engaged ? gate.Engagement : 0;
@@ -177,16 +206,10 @@ internal sealed class ResolveEngine
                     previousConfig = config;
                 }
 
-                var status = new EngineStatus(activity, connection, suspended);
+                var status = new EngineStatus(decision.Activity, connection, suspended, signals);
                 if (Status != status)
                 {
                     Volatile.Write(ref _status, status);
-                }
-
-                if (connection != lastConnection)
-                {
-                    lastConnection = connection;
-                    _files.Log($"Resolve detector · {connection}");
                 }
             }
         }
@@ -199,6 +222,59 @@ internal sealed class ResolveEngine
             Volatile.Write(ref _status, new EngineStatus(TimelineActivity.Unavailable, "Detection error · see Diagnostics", false));
             _files.Log($"Resolve detector failed ({error.GetType().Name})");
         }
+    }
+
+    private static string ConnectionText(Settings options, ScriptBridge bridge, ScriptBridge.Reading? reading,
+        bool busy, TransportDecision decision)
+    {
+        if (busy)
+        {
+            return reading?.Sample.Point is not null ? $"{reading.Sample.Status} · API busy" : "Resolve scripting busy";
+        }
+
+        if (reading is not null)
+        {
+            return reading.Sample.Status;
+        }
+
+        if (decision.Source is TransportSource.Visual or TransportSource.VisualWithShortcut)
+        {
+            return "Connected · screen transport";
+        }
+
+        return options.Detection switch
+        {
+            DetectionMode.HybridAutomatic => "Waiting for Resolve • calibrate screen fallback",
+            DetectionMode.StudioLocal => "Waiting for Resolve Studio local scripting",
+            _ => $"Waiting for Resolve {bridge.Name} script"
+        };
+    }
+
+    private static string Describe(ScriptBridge? bridge, ScriptBridge.Reading? reading, ScriptBridge.Request? pending,
+        bool busy, bool fresh, TimelineActivity timecode, ScreenReading visual, TransportHint? hint,
+        TransportDecision decision, TimeSpan now)
+    {
+        var method = decision.Source switch
+        {
+            TransportSource.Visual => "Screen · high confidence",
+            TransportSource.VisualWithShortcut => "Screen + shortcut · high confidence",
+            TransportSource.Timecode => "Timecode cadence · inferred",
+            _ => "No confirmed transport"
+        };
+        var api = reading is null ? "no sample" :
+            $"{(fresh ? timecode : TimelineActivity.Unavailable)} · {reading.Latency.TotalMilliseconds:F1} ms round trip";
+        if (busy && pending is not null)
+        {
+            api += $" · {pending.Method} pending {(now - pending.MethodStarted).TotalMilliseconds:F0} ms";
+        }
+
+        var timecodeText = reading?.Sample.Point is not null
+            ? $" · TC {reading.Raw[(reading.Raw.LastIndexOf('\t') + 1)..]}"
+            : "";
+        var reverse = visual.Reverse?.ToString() ?? "uncalibrated";
+        return $"{method} | {bridge?.Name ?? "API off"}: {api}{timecodeText}" +
+            $" | Screen: {visual.Forward}/{reverse} ({visual.Status}) | Key: {hint?.Key.ToString() ?? "—"}" +
+            (string.IsNullOrEmpty(bridge?.Timings) ? "" : $"{Environment.NewLine}Last API calls: {bridge.Timings}");
     }
 
     private sealed record Configuration(Settings Options, FrozenSet<string> SelectedApps)

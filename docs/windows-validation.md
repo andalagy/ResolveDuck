@@ -11,3 +11,12 @@ The automated suite exercises simulated timecode and media sessions and the Lua 
 7. **Check Windows controls.** Verify startup at sign-in, tray minimize and restore, and the log. Confirm the executable and generated assets run on each Windows architecture you plan to distribute.
 
 Record the Windows build, Resolve edition and version, detection method, timeline frame rate, media app and version, video site, and whether the native media panel showed a controllable session. For latency, measure from the Resolve transport transition to the first confirmed external session state change and report the selected pause/resume delays alongside the result.
+
+
+## Hybrid regression and DPI
+
+- In **Hybrid — Automatic**, calibrate the forward and reverse buttons on the Edit timeline viewer. Play a silent timeline with Space, then click the forward Play button. Use J for reverse and K to stop. Confirm that the timeline card follows actual playback even when the connection card reports **API busy**.
+- Let the timeline run off its end, and then turn on looping and cross the loop boundary several times. Confirm external media resumes at the end and stays paused throughout a loop. Repeat with rapid play/stop and check the configured delays.
+- Open a Resolve dialog or start a render with the timeline stopped. An API timeout alone must never pause an external player. Close the dialog and confirm the connection recovers without restarting either app.
+- In **Diagnostics**, compare **Probe UI Automation** output with the timeline stopped and playing. Record each named candidate’s toggle and selection states and whether a provider delays the probe.
+- Set Windows display scaling to 100%, 125%, 150%, 175%, and 200%. At each scale, check the 42-DIP vector header, the native title-bar and taskbar icons, the notification tray, and the executable icon in Explorer. Confirm the detector calibration panel and Diagnostics can be read at the window’s minimum size. Recalibrate the transport after changing Resolve’s DPI or layout.

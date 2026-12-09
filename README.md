@@ -7,7 +7,7 @@ ResolveDuck runs locally and requires no account, subscription, telemetry, admin
 ## Install and use
 
 1. Download the portable **ResolveDuck.exe** for your Windows architecture. Use the x64 build on Intel or AMD PCs, or the ARM64 build on Windows on Arm. Put it in a permanent folder if you plan to enable **Start with Windows**.
-2. Open ResolveDuck, go to **Detection**, and select a method from the table below.
+2. Open ResolveDuck, select **Detection → Hybrid — Automatic**, and calibrate the timeline viewer’s Play control.
 3. Start Spotify or play a video in Chrome, Edge, or Firefox. In **Control**, check the apps ResolveDuck may manage. App selection starts empty and persists across restarts.
 4. Leave **Pause & resume** selected and **Enabled** on. Play the Resolve timeline. Media in supported sessions pauses in place. Stop the timeline to let it resume. The app uses native pause and play, so it never seeks the player.
 5. Use **Settings** to adjust the pause and resume delays or enable startup at sign-in. **Ctrl+Alt+F9** temporarily suspends or resumes control. The tray menu offers the same controls. Minimize hides the window in the tray by default. Close or choose **Exit** to restore owned media effects and quit.
@@ -18,11 +18,14 @@ Windows can display a publisher prompt for the unsigned portable executable. Ver
 
 | Method | Setup and scope |
 | --- | --- |
-| **Workspace script** | Start here on **Free** or **Studio**. In ResolveDuck, select this method and click **Install Resolve script**. Restart Resolve if the menu needs a refresh, then open a timeline and choose **Workspace → Scripts → ResolveDuck** each time Resolve starts. Availability in Free depends on the Resolve build. The script uses Resolve’s bundled Lua. |
+| **Hybrid — Automatic** | Recommended. Leave **External scripting using** set to **Local** in Studio, or use the Workspace script on Free. Calibrate **Play** once in the timeline viewer and calibrate **Reverse Play** for reverse playback during scripting stalls. ResolveDuck reads the calibrated controls whenever it can see them and keeps the scripting connection available for timeline information. |
+| **Workspace script** | Available on compatible **Free** and **Studio** builds. In ResolveDuck, select this method and click **Install Resolve script**. Reinstall a previously installed script to enable per-call diagnostics. Restart Resolve if the menu needs a refresh, then open a timeline and choose **Workspace → Scripts → ResolveDuck** each time Resolve starts. Availability in Free depends on the Resolve build. The script uses Resolve’s bundled Lua. |
 | **Local scripting** | On **Studio**, set **Preferences → System → General → External scripting using** to **Local**. Select **Local scripting** in ResolveDuck. The app uses FuScript from the running Resolve installation and retries when Resolve restarts. Leave network scripting disabled. |
 | **Screen transport indicator** | Works without scripting when Resolve displays a distinct timeline **Play** state. Select this method and click **Calibrate Play button**. With Resolve focused and the timeline stopped, point at the timeline viewer’s Play button and press **Ctrl+Alt+F10**. Move the pointer away and press the shortcut again to sample the stopped state. Start timeline playback with **Space**, then press the shortcut a third time while the timeline plays. Resolve must remain focused with the calibrated layout, screen scale, and button visible. A mismatch suspends screen detection. |
 
-A saved calibration can supply transport state in either scripting mode when the Play indicator is visible. This helps on builds where timecode reads stall during playback. Clear it in the screen detector settings to use scripting alone.
+In Hybrid mode, **Space**, **J**, **K**, and **L** are provisional hints while Resolve has focus. They shorten confirmation only when the calibrated button also changes state. Mouse starts, timeline-end stops, and continued loop playback use the same visual confirmation without keyboard input. A stalled API call alone never starts media control. ResolveDuck keeps one request pending and resumes sampling when Resolve answers. The connection card can show **API busy** while the separate timeline card shows a visually confirmed state.
+
+The visual calibrations are tied to the current window size, DPI, and control location. Keep the timeline viewer and the calibrated buttons visible in the foreground. If Resolve provides neither responsive timecode nor a matching visual indicator, transport state stays unavailable. Reverse playback during a stall needs a separate Reverse Play calibration if forward and reverse use different indicators.
 
 The script reads the current timecode on Cut, Edit, Color, Fairlight, and Deliver. It checks several consecutive advances against the timeline’s frame rate, recognizes forward and reverse playback at normal speed, and resets when the project, timeline, page, or connection changes. It debounces stops, frame steps, and seeks. A sustained scrub at exactly playback cadence can be indistinguishable from playback to the scripting API. Shuttling at other speeds, loop boundaries, or heavy playback lag can interrupt detection. The screen method reads the Play indicator directly and depends on that control’s visual behavior on the chosen page.
 
@@ -43,14 +46,14 @@ Windows 10 version 1809 or newer and Windows 11 provide the required media APIs.
 | Waiting for Resolve Workspace script | Start ResolveDuck first, select **Workspace script**, reinstall the script and restart Resolve if needed. Open a timeline and then launch the script from **Workspace → Scripts**. On Free builds that decline the script, use the screen detector. |
 | Studio local scripting unavailable | Confirm you are on Studio, **External scripting using** is **Local**, and both apps are running under the same Windows user and elevation. Try the Workspace script if FuScript is unavailable in your installation. |
 | Connection says there is no timeline | Select a timeline on Cut, Edit, Color, Fairlight, or Deliver. Use the timeline viewer, then start playback. Fusion and Media do not expose the documented timeline timecode. |
-| Scripting connects and timecode stalls while the timeline plays | Calibrate the timeline Play indicator, then use it by itself or alongside scripting. Published tests observed active-playback polling timeouts on Studio 21.0.2.4. |
+| Connection says API busy | This can happen during playback, rendering, or dialogs. Use **Hybrid — Automatic** and calibrate the Play indicator. Check **Diagnostics** for the pending method, elapsed time, raw visual classifications, and which source confirmed the transport state. |
 | Screen method cannot recognize the Play button | Restore the Resolve window layout and scale used for calibration. Avoid the source viewer, hover highlights, tooltips, overlays, and modal windows. Recalibrate after a page or layout change. If stopped and playing look identical, use a different Resolve page or scripting method. |
 | Browser or Spotify missing | Start playback and check Windows’ media panel. Confirm browser media-key integration is enabled. Try a different browser or use Volume ducking if only a Windows audio session is available. |
 | Media stays paused after an edit | Check whether the media app restarted, the active tab or track changed, or Windows declined the request in **Diagnostics**. Resume it manually in that case. A forced termination or Windows shutdown may interrupt restoration. |
 | Shortcut unavailable | Use the tray or window’s **Suspend** button, or release **Ctrl+Alt+F9** in the other app. |
 | Startup fails after moving the executable | Open ResolveDuck at its new location and switch **Start with Windows** off and back on. |
 
-Diagnostics live in `%LOCALAPPDATA%\ResolveDuck\ResolveDuck.log`. Logs record connection and control events without project or track titles. ResolveDuck stores preferences and the optional small calibration samples locally in the same folder. To uninstall, disable **Start with Windows**, exit from the tray, and delete the executable. You can remove `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Scripts\Utility\ResolveDuck.lua` and `%LOCALAPPDATA%\ResolveDuck` to remove the script and its local data.
+Diagnostics live in `%LOCALAPPDATA%\ResolveDuck\ResolveDuck.log`. Logs record connection and control events, timecode, and scripting exception messages. Review the log before sharing it. ResolveDuck stores preferences and the optional small calibration samples locally in the same folder. To uninstall, disable **Start with Windows**, exit from the tray, and delete the executable. You can remove `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Scripts\Utility\ResolveDuck.lua` and `%LOCALAPPDATA%\ResolveDuck` to remove the script and its local data.
 
 ## Build and test
 
@@ -74,7 +77,7 @@ Build output is under `artifacts/win-x64` or `artifacts/win-arm64`. CI also runs
 | `src/ResolveDuck.App` | Windows desktop UI, tray, settings, the Resolve bridge, GSMTC, and Windows audio. |
 | `tests` | xUnit tests and the Lua protocol harness. |
 
-The automated tests are platform-independent simulations. The Windows executables were cross-built on Linux. Live Resolve, Windows media sessions, tray and hotkeys, screen calibration, and end-to-end latency still need a Windows integration pass. See [Windows validation](docs/windows-validation.md) and [API research](docs/api-research.md).
+The automated checks include a real named-pipe exchange with a simulated blocked Resolve worker, plus detector and media-session tests. The Windows executables were cross-built on Linux. Live Resolve, Windows media sessions, Raw Input, screen calibration, end-to-end latency, and DPI rendering still need a Windows integration pass. See [Windows validation](docs/windows-validation.md) and [API research](docs/api-research.md).
 
 ## License
 

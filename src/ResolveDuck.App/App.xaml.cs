@@ -1,5 +1,6 @@
 using System.Windows;
 using ResolveDuck.App.Platform;
+using ResolveDuck.App.Resolve;
 
 namespace ResolveDuck.App;
 
@@ -7,9 +8,16 @@ public partial class App : Application
 {
     private Mutex? _instance;
 
-    protected override void OnStartup(StartupEventArgs e)
+    protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args is ["--probe-resolve-accessibility", var handle] && long.TryParse(handle, out var windowHandle))
+        {
+            Console.WriteLine(await Task.Run(() => AccessibilityProbe.Inspect((nint)windowHandle)));
+            Shutdown();
+            return;
+        }
+
         var trayOnly = e.Args.Contains("--tray", StringComparer.OrdinalIgnoreCase);
         try
         {
