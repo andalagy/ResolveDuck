@@ -117,52 +117,44 @@
             </TabItem>
 
             <TabItem Header="Detection">
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="0,13,4,0">
-                        <TextBlock Text="Resolve playback detector" Style="{StaticResource Heading}" Margin="0,0,0,7" />
-                        <RadioButton x:Name="HybridMode" GroupName="DetectionMode" Content="Hybrid — Automatic (recommended)"
-                                     Click="SettingsChanged" Margin="0,0,0,5" />
-                        <RadioButton x:Name="MenuMode" GroupName="DetectionMode" Content="Workspace script · Free and Studio"
-                                     Click="SettingsChanged" Margin="0,0,0,5" />
-                        <RadioButton x:Name="StudioMode" GroupName="DetectionMode" Content="Local scripting · Studio"
-                                     Click="SettingsChanged" Margin="0,0,0,5" />
-                        <RadioButton x:Name="ScreenMode" GroupName="DetectionMode" Content="Screen transport indicator · no scripting"
-                                     Click="SettingsChanged" Margin="0,0,0,10" />
-                        <Border x:Name="HybridSettings" Style="{StaticResource Card}" Margin="0,0,0,8">
-                            <StackPanel>
-                                <TextBlock Text="Uses Studio Local scripting or the Workspace script and automatically reads the calibrated controls when the API is busy."
-                                           Style="{StaticResource Subtle}" Margin="0,0,0,8" />
-                                <Button Content="Install Workspace script" Click="InstallScript" HorizontalAlignment="Left" />
-                            </StackPanel>
-                        </Border>
-                        <Border x:Name="MenuSettings" Margin="0,0,0,8" Style="{StaticResource Card}">
-                            <StackPanel>
-                                <TextBlock Text="Install the per-user Lua script. Open a timeline in Resolve and run Workspace → Scripts → ResolveDuck each time Resolve starts."
-                                           Style="{StaticResource Subtle}" Margin="0,0,0,9" />
-                                <Button Content="Install Resolve script" Click="InstallScript" HorizontalAlignment="Left" />
-                            </StackPanel>
-                        </Border>
-                        <Border x:Name="StudioSettings" Margin="0,0,0,8" Style="{StaticResource Card}" Visibility="Collapsed">
-                            <TextBlock Text="In Resolve Studio, set Preferences → System → General → External scripting using to Local. ResolveDuck connects while Studio is running."
-                                       Style="{StaticResource Subtle}" />
-                        </Border>
-                        <Border Style="{StaticResource Card}">
-                            <StackPanel>
-                                <TextBlock Text="Calibrate the timeline viewer’s Play button for automatic fallback. Calibrate Reverse Play to detect reverse playback while scripting is busy. Keep the same layout and leave Resolve in the foreground."
-                                           Style="{StaticResource Subtle}" Margin="0,0,0,8" />
-                                <WrapPanel>
-                                    <Button x:Name="CalibrateButton" Content="Calibrate Play button" Click="BeginCalibration" Margin="0,0,7,4" />
-                                    <Button x:Name="CalibrateReverseButton" Content="Calibrate Reverse Play" Click="BeginCalibration" Margin="0,0,7,4" />
-                                    <Button x:Name="ClearCalibrationButton" Content="Clear calibration" Click="ClearCalibration"
-                                            Margin="0,0,7,4" />
-                                    <Button x:Name="CancelCalibrateButton" Content="Cancel" Click="CancelCalibration"
-                                            Visibility="Collapsed" Margin="0,0,0,4" />
-                                </WrapPanel>
-                                <TextBlock x:Name="CalibrationHelp" Style="{StaticResource Subtle}" />
-                            </StackPanel>
-                        </Border>
+                <Grid Margin="0,12,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <StackPanel Margin="0,0,0,9">
+                        <ComboBox x:Name="DetectionPicker" Style="{StaticResource DetectionPickerStyle}"
+                                  SelectionChanged="SettingsChanged" AutomationProperties.Name="Resolve playback detection method">
+                            <ComboBoxItem Content="Hybrid — Automatic (recommended)" />
+                            <ComboBoxItem Content="Workspace script · Free and Studio" />
+                            <ComboBoxItem Content="Local scripting · Studio" />
+                            <ComboBoxItem Content="Screen transport · no scripting" />
+                        </ComboBox>
+                        <TextBlock x:Name="ActiveDetector" Foreground="{StaticResource Accent}" FontSize="12" Margin="0,6,0,0" />
                     </StackPanel>
-                </ScrollViewer>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel Margin="0,0,4,0">
+                            <TextBlock x:Name="DetectionHelp" Style="{StaticResource Subtle}" Margin="0,0,0,8" />
+                            <Button x:Name="InstallScriptButton" Content="Install or update Workspace script" Click="InstallScript"
+                                    HorizontalAlignment="Left" Margin="0,0,0,9" />
+                            <Border Style="{StaticResource Card}">
+                                <StackPanel>
+                                    <TextBlock Text="Calibrate the timeline viewer’s Play controls for silent playback and API stalls."
+                                               Style="{StaticResource Subtle}" Margin="0,0,0,7" />
+                                    <WrapPanel>
+                                        <Button x:Name="CalibrateButton" Content="Calibrate Play" Click="BeginCalibration" Margin="0,0,7,4" />
+                                        <Button x:Name="CalibrateReverseButton" Content="Calibrate Reverse Play"
+                                                Click="BeginCalibration" Margin="0,0,7,4" />
+                                        <Button x:Name="ClearCalibrationButton" Content="Clear calibration" Click="ClearCalibration" Margin="0,0,7,4" />
+                                        <Button x:Name="CancelCalibrateButton" Content="Cancel" Click="CancelCalibration"
+                                                Visibility="Collapsed" Margin="0,0,0,4" />
+                                    </WrapPanel>
+                                    <TextBlock x:Name="CalibrationHelp" Style="{StaticResource Subtle}" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
             </TabItem>
 
             <TabItem Header="Settings">
@@ -205,30 +197,31 @@
             </TabItem>
 
             <TabItem Header="Diagnostics">
-                <Grid Margin="0,13,0,0">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
-                    <DockPanel Margin="0,0,0,7">
-                        <Button DockPanel.Dock="Right" Content="Copy" Click="CopyLog" Margin="7,0,0,0" />
-                        <Button x:Name="ProbeButton" DockPanel.Dock="Right" Content="Probe UI Automation"
-                                Click="ProbeAccessibility" Margin="7,0,0,0" />
-                        <Button DockPanel.Dock="Right" Content="Open log folder" Click="OpenLog" />
-                        <TextBlock Text="Activity log" Style="{StaticResource Heading}" VerticalAlignment="Center" />
-                    </DockPanel>
-                    <Grid Grid.Row="1">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
-                        <TextBlock x:Name="DiagnosticSignals" Style="{StaticResource Subtle}" Margin="0,0,0,6" />
-                    <TextBox Grid.Row="1" x:Name="LogText" IsReadOnly="True" Background="{StaticResource Panel}"
-                             Foreground="{StaticResource Text}" BorderBrush="{StaticResource Rule}" Padding="9"
-                             FontFamily="Cascadia Mono, Consolas" FontSize="12"
-                             TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Diagnostic log" />
-                    </Grid>
-                </Grid>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="0,12,4,0">
+                        <Border Style="{StaticResource Card}" Margin="0,0,0,8">
+                            <StackPanel>
+                                <TextBlock x:Name="DiagnosticSignals" Style="{StaticResource Subtle}" />
+                                <TextBlock x:Name="DiagnosticMedia" Style="{StaticResource Subtle}" Margin="0,7,0,0" />
+                            </StackPanel>
+                        </Border>
+                        <WrapPanel Margin="0,0,0,6">
+                            <Button x:Name="TestResolveButton" Content="Test Resolve connection" Click="TestResolve" Margin="0,0,6,6" />
+                            <Button x:Name="TestWorkspaceButton" Content="Test Workspace script connection" Click="TestWorkspace" Margin="0,0,6,6" />
+                            <Button Content="Test screen detection" Click="TestScreen" Margin="0,0,6,6" />
+                            <Button x:Name="ProbeButton" Content="Probe UI Automation" Click="ProbeAccessibility" Margin="0,0,6,6" />
+                            <Button Content="Test media pause" Click="TestMediaPause" Margin="0,0,6,6" />
+                            <Button Content="Test media resume" Click="TestMediaResume" Margin="0,0,6,6" />
+                            <Button Content="Copy all diagnostic logs" Click="CopyLog" Margin="0,0,6,6" />
+                            <Button Content="Open log folder" Click="OpenLog" Margin="0,0,6,6" />
+                        </WrapPanel>
+                        <TextBox x:Name="LogText" Height="180" IsReadOnly="True" Background="{StaticResource Panel}"
+                                 Foreground="{StaticResource Text}" BorderBrush="{StaticResource Rule}" Padding="9"
+                                 FontFamily="Cascadia Mono, Consolas" FontSize="12" TextWrapping="Wrap"
+                                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                 AutomationProperties.Name="Diagnostic log" />
+                    </StackPanel>
+                </ScrollViewer>
             </TabItem>
         </TabControl>
 

@@ -69,8 +69,8 @@ internal sealed class LocalFiles
                     ResumeDelay = Math.Clamp(stored.ResumeDelay, 0, 2_000),
                     SelectedApps = stored.SelectedApps?.Where(key => !string.IsNullOrWhiteSpace(key))
                         .Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? [],
-                    Calibration = ValidateCalibration(stored.Calibration),
-                    ReverseCalibration = ValidateCalibration(stored.ReverseCalibration)
+                    Calibration = ValidateCalibration("Forward", stored.Calibration),
+                    ReverseCalibration = ValidateCalibration("Reverse", stored.ReverseCalibration)
                 };
             }
         }
@@ -82,9 +82,25 @@ internal sealed class LocalFiles
         return new Settings();
     }
 
-    private static ScreenCalibration? ValidateCalibration(ScreenCalibration? calibration) =>
-        calibration is { Dpi: > 0 } && ScreenIndicator.CanCalibrate(calibration.Stopped, calibration.Playing)
-            ? calibration : null;
+    private ScreenCalibration? ValidateCalibration(string direction, ScreenCalibration? calibration)
+    {
+        if (calibration is null)
+        {
+            return null;
+        }
+
+        var half = ScreenIndicator.Size / 2;
+        if (calibration.Dpi == 0 || calibration.X < half || calibration.Y < half ||
+            calibration.X >= calibration.Width - half || calibration.Y >= calibration.Height - half ||
+            !ScreenIndicator.CanCalibrate(calibration.Stopped, calibration.Playing))
+        {
+            Log($"{direction} calibration could not be loaded · invalid bounds or pixel samples");
+            return null;
+        }
+
+        Log($"{direction} calibration loaded · {calibration.Width}×{calibration.Height} · {calibration.Dpi} DPI");
+        return calibration;
+    }
 
     internal void Save(Settings settings)
     {
@@ -151,6 +167,23 @@ internal sealed class LocalFiles
         lock (_logLock)
         {
             return string.Join(Environment.NewLine, _recent);
+        }
+    }
+
+    internal string AllLogs()
+    {
+        lock (_logLock)
+        {
+            try
+            {
+                var old = File.Exists(LogPath + ".old") ? File.ReadAllText(LogPath + ".old") : "";
+                var current = File.Exists(LogPath) ? File.ReadAllText(LogPath) : "";
+                return old.Length + current.Length > 0 ? old + current : string.Join(Environment.NewLine, _recent);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                return string.Join(Environment.NewLine, _recent);
+            }
         }
     }
 

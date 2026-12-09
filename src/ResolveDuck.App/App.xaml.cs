@@ -13,8 +13,9 @@ public partial class App : Application
         base.OnStartup(e);
         if (e.Args is ["--probe-resolve-accessibility", var handle] && long.TryParse(handle, out var windowHandle))
         {
-            Console.WriteLine(await Task.Run(() => AccessibilityProbe.Inspect((nint)windowHandle)));
-            Shutdown();
+            var result = await Task.Run(() => AccessibilityProbe.Inspect((nint)windowHandle)).ConfigureAwait(false);
+            Console.WriteLine(result);
+            await Dispatcher.InvokeAsync(() => Shutdown());
             return;
         }
 
