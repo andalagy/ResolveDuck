@@ -11,10 +11,64 @@ internal sealed class MediaWorker(Action<string> log)
     private MediaPlan _plan = MediaPlan.Inactive;
     private DetectedApp[] _apps = [];
     private bool _exiting;
+    private MediaTest? _test;
+    private long _testNumber;
+    private string _sessions = "No media sessions observed yet";
+    private string _lastResult = "No media commands yet";
     private string _status = "Looking for Windows media sessions";
 
     internal DetectedApp[] Apps => Volatile.Read(ref _apps);
     internal string Status => Volatile.Read(ref _status);
+    internal string Diagnostics => $"Media sessions: {Volatile.Read(ref _sessions)}\nLast result: {Volatile.Read(ref _lastResult)}";
+
+    internal void TestPause(IReadOnlySet<string> selected)
+    {
+        if (selected.Count == 0 || Volatile.Read(ref _plan).Engagement != 0 || Volatile.Read(ref _exiting))
+        {
+            Report("Media test · select an external app and stop the timeline first");
+            return;
+        }
+
+        if (Volatile.Read(ref _test) is { } prior && Clock.Now < prior.Until)
+        {
+            Report("Media test · test pause already pending");
+            return;
+        }
+
+        var plan = new MediaPlan(-Interlocked.Increment(ref _testNumber), MediaMode.PauseResume, selected, 0);
+        Volatile.Write(ref _test, new MediaTest(plan, Clock.Now + TimeSpan.FromSeconds(10)));
+        Report("Media test · pause requested for selected playing sessions · automatic restore after 10 s");
+        Signal();
+    }
+
+    internal void TestResume()
+    {
+        if (Interlocked.Exchange(ref _test, null) is null)
+        {
+            Report("Media test · no test pause is active");
+            return;
+        }
+
+        Report(Volatile.Read(ref _plan).Engagement != 0
+            ? "Media test ended · the timeline still owns media control"
+            : "Media test · requested restoration of confirmed pauses");
+        Signal();
+    }
+
+    internal void CancelTest()
+    {
+        if (Interlocked.Exchange(ref _test, null) is not null)
+        {
+            Report("Media test cancelled");
+            Signal();
+        }
+    }
+
+    private void Report(string message)
+    {
+        Volatile.Write(ref _lastResult, message);
+        log(message);
+    }
 
     internal void SetPlan(MediaPlan plan)
     {
@@ -28,16 +82,28 @@ internal sealed class MediaWorker(Action<string> log)
         SetPlan(MediaPlan.Inactive);
     }
 
-    private MediaPlan CurrentPlan() => Volatile.Read(ref _exiting)
-        ? MediaPlan.Inactive
-        : Volatile.Read(ref _plan);
+    private MediaPlan CurrentPlan()
+    {
+        if (Volatile.Read(ref _exiting))
+        {
+            return MediaPlan.Inactive;
+        }
+
+        var automatic = Volatile.Read(ref _plan);
+        if (automatic.Engagement != 0)
+        {
+            return automatic;
+        }
+
+        return Volatile.Read(ref _test) is { } test && Clock.Now < test.Until ? test.Plan : automatic;
+    }
 
     internal async Task RunAsync(Func<MediaMode> selectedMode)
     {
         using var media = new SystemMedia(Signal, log);
         using var mixer = new AudioMixer(log);
 
-        var coordinator = new MediaCoordinator(() => Clock.Now, log);
+        var coordinator = new MediaCoordinator(() => Clock.Now, Report);
         MixerSession[]? audio = null;
         var nextMixerRead = TimeSpan.Zero;
         var nextGsmRefresh = TimeSpan.Zero;
@@ -45,6 +111,12 @@ internal sealed class MediaWorker(Action<string> log)
         while (true)
         {
             var now = Clock.Now;
+            if (Volatile.Read(ref _test) is { } test && now >= test.Until &&
+                ReferenceEquals(Interlocked.CompareExchange(ref _test, null, test), test))
+            {
+                Report("Media test · 10-second test ended · restoring owned pauses");
+            }
+
             if (Volatile.Read(ref _exiting))
             {
                 untilExit ??= now + TimeSpan.FromSeconds(2);
@@ -97,6 +169,7 @@ internal sealed class MediaWorker(Action<string> log)
     private void PublishApps(PlaybackSession[]? playback, MixerSession[]? audio, MediaMode mode)
     {
         Dictionary<string, (MediaIdentity Identity, int Sessions, int Playing, int Audio)> ids = [];
+        List<string> states = [];
         if (playback is not null)
         {
             foreach (var session in playback)
@@ -105,10 +178,15 @@ internal sealed class MediaWorker(Action<string> log)
                 count.Sessions++;
                 try
                 {
-                    if (session.Read().Playback == MediaStatus.Playing)
+                    var state = session.Read();
+                    if (state.Playback == MediaStatus.Playing)
                     {
                         count.Playing++;
                     }
+                    var selected = Volatile.Read(ref _plan).SelectedApps.Contains(session.AppKey);
+                    states.Add($"{session.App.Name} {session.Id} · {state.Playback} · " +
+                        $"pause {(state.CanPause ? "available" : "unavailable")} · " +
+                        $"play {(state.CanPlay ? "available" : "unavailable")} · {(selected ? "selected" : "not selected")}");
                 }
                 catch (Exception error)
                 {
@@ -129,6 +207,8 @@ internal sealed class MediaWorker(Action<string> log)
             }
         }
 
+        Volatile.Write(ref _sessions, playback is null ? "Windows media control unavailable" :
+            states.Count == 0 ? "None" : "\n" + string.Join('\n', states));
         Volatile.Write(ref _apps, ids.Values.Select(item =>
                 new DetectedApp(item.Identity, item.Sessions, item.Playing, item.Audio))
             .OrderBy(item => item.Identity.Name, StringComparer.CurrentCultureIgnoreCase)
@@ -141,6 +221,8 @@ internal sealed class MediaWorker(Action<string> log)
             _ => ""
         });
     }
+
+    private sealed record MediaTest(MediaPlan Plan, TimeSpan Until);
 
     private void Signal()
     {

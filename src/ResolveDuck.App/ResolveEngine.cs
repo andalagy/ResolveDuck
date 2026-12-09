@@ -6,7 +6,8 @@ using ResolveDuck.Core;
 
 namespace ResolveDuck.App;
 
-internal sealed record EngineStatus(TimelineActivity Activity, string Connection, bool Suspended, string Signals = "");
+internal sealed record EngineStatus(TimelineActivity Activity, string Connection, bool Suspended,
+    string Active = "No confirmed transport", string Signals = "");
 
 internal sealed class ResolveEngine
 {
@@ -14,13 +15,12 @@ internal sealed class ResolveEngine
     private readonly MediaWorker _media;
     private readonly ScriptBridge _menu;
     private readonly ScriptBridge _studio;
-    private readonly StudioScript _fuScript;
     private readonly CancellationTokenSource _stop = new();
-    private readonly Task[] _detectionTasks;
-    private readonly Task _mediaTask;
+    private readonly Task[] _tasks;
     private readonly string _menuPrefix;
     private Configuration _configuration;
-    private EngineStatus _status = new(TimelineActivity.Unavailable, "Connecting", false);
+    private EngineStatus _status = new(TimelineActivity.Unavailable, "Starting detector", false);
+    private VisualSample? _visual;
     private bool _suspended;
     private bool _calibrating;
     private TransportHint? _hint;
@@ -28,16 +28,31 @@ internal sealed class ResolveEngine
     internal EngineStatus Status => Volatile.Read(ref _status);
     internal DetectedApp[] Apps => _media.Apps;
     internal string MediaStatus => _media.Status;
+    internal string MediaDiagnostics => _media.Diagnostics;
 
     internal bool Suspended
     {
         get => Volatile.Read(ref _suspended);
-        set => Volatile.Write(ref _suspended, value);
+        set
+        {
+            Volatile.Write(ref _suspended, value);
+            if (value)
+            {
+                _media.CancelTest();
+            }
+        }
     }
 
     internal bool Calibrating
     {
-        set => Volatile.Write(ref _calibrating, value);
+        set
+        {
+            Volatile.Write(ref _calibrating, value);
+            if (value)
+            {
+                _media.CancelTest();
+            }
+        }
     }
 
     internal ResolveEngine(LocalFiles files, Settings settings)
@@ -47,45 +62,119 @@ internal sealed class ResolveEngine
         _media = new MediaWorker(files.Log);
         _menuPrefix = $"ResolveDuck-{files.UserKey}-menu";
         var studioPrefix = $"ResolveDuck-{files.UserKey}-studio";
-        _menu = new ScriptBridge("Workspace", _menuPrefix,
-            () => Config.Options.Detection is DetectionMode.MenuScript or DetectionMode.HybridAutomatic, files.Log);
-        _studio = new ScriptBridge("Studio", studioPrefix, UseStudioWorker, files.Log);
-        _fuScript = new StudioScript(studioPrefix, UseStudioWorker, () => _studio.Connected, files.Log);
+        _menu = new ScriptBridge("Workspace", _menuPrefix, "menu", files.Log);
+        _studio = new ScriptBridge("Studio", studioPrefix, "studio", files.Log);
+        var fuScript = new StudioScript(studioPrefix, UseStudioWorker,
+            () => _studio.State.Phase == BridgePhase.Listening,
+            () => _studio.State.Phase == BridgePhase.Ready, files.Log);
+        EnableEndpoints(settings.Detection);
 
-        _detectionTasks =
+        _tasks =
         [
             Task.Run(() => _menu.RunAsync(_stop.Token)),
             Task.Run(() => _studio.RunAsync(_stop.Token)),
-            Task.Run(() => _fuScript.RunAsync(_stop.Token)),
-            Task.Run(DetectAsync)
+            Task.Run(() => fuScript.RunAsync(_stop.Token)),
+            Task.Run(MonitorVisualAsync),
+            Task.Run(DetectAsync),
+            Task.Run(() => _media.RunAsync(() => Config.Options.Mode))
         ];
-        _mediaTask = Task.Run(() => _media.RunAsync(() => Config.Options.Mode));
-    }
-
-    private bool UseStudioWorker() => Config.Options.Detection == DetectionMode.StudioLocal ||
-        (Config.Options.Detection == DetectionMode.HybridAutomatic && !_menu.Connected);
-
-    internal void ObserveShortcut(TransportKey key, nint window)
-    {
-        if (Config.Options.Detection == DetectionMode.HybridAutomatic)
-        {
-            Volatile.Write(ref _hint, new TransportHint(key, window, Clock.Now));
-        }
     }
 
     private Configuration Config => Volatile.Read(ref _configuration);
 
-    internal void Apply(Settings settings) => Volatile.Write(ref _configuration, Configuration.From(settings));
+    internal void Apply(Settings settings)
+    {
+        Volatile.Write(ref _configuration, Configuration.From(settings));
+        EnableEndpoints(settings.Detection);
+        if (!settings.Enabled)
+        {
+            _media.CancelTest();
+        }
+    }
+
+    private void EnableEndpoints(DetectionMode mode)
+    {
+        _menu.Enable(mode is DetectionMode.MenuScript or DetectionMode.HybridAutomatic);
+        _studio.Enable(mode is DetectionMode.StudioLocal or DetectionMode.HybridAutomatic);
+    }
+
+    private bool PreferWorkspace(ScriptBridge.Snapshot workspace) =>
+        workspace.Phase == BridgePhase.Ready && workspace.Latest?.Raw != "NO_RESOLVE";
+
+    private bool UseStudioWorker() => Config.Options.Detection == DetectionMode.StudioLocal ||
+        (Config.Options.Detection == DetectionMode.HybridAutomatic && !PreferWorkspace(_menu.State));
+
+    internal void ObserveShortcut(TransportKey key, nint window) =>
+        Volatile.Write(ref _hint, new TransportHint(key, window, Clock.Now));
 
     internal void InstallMenuScript()
     {
         Directory.CreateDirectory(LocalFiles.MenuDirectory);
         var destination = Path.Combine(LocalFiles.MenuDirectory, "ResolveDuck.lua");
         var temp = destination + ".tmp";
-        File.WriteAllText(temp, ScriptBridge.ScriptWithPrefix(_menuPrefix));
+        File.WriteAllText(temp, ScriptBridge.ScriptWithPrefix(_menuPrefix, "menu"));
         File.Move(temp, destination, overwrite: true);
-        _files.Log("Installed the per-user Resolve Workspace script");
+        _files.Log($"Installed Workspace script ({ScriptBridge.Protocol}) · {destination}");
+
+        var global = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        foreach (var support in new[] { "", "Support" })
+        {
+            var other = Path.Combine(global, "Blackmagic Design", "DaVinci Resolve", support,
+                "Fusion", "Scripts", "Utility", "ResolveDuck.lua");
+            if (File.Exists(other))
+            {
+                _files.Log($"Another Workspace script has the same name · {other}. Use the updated per-user copy.");
+            }
+        }
     }
+
+    internal async Task TestBridgeAsync(bool workspace)
+    {
+        var bridge = workspace ? _menu : _studio;
+        var mode = Config.Options.Detection;
+        if (workspace ? mode is not (DetectionMode.MenuScript or DetectionMode.HybridAutomatic) :
+            mode is not (DetectionMode.StudioLocal or DetectionMode.HybridAutomatic))
+        {
+            _files.Log($"{bridge.Name} test · select its detection mode and try again");
+            return;
+        }
+
+        if (!workspace && mode == DetectionMode.HybridAutomatic && PreferWorkspace(_menu.State))
+        {
+            _files.Log("Studio test · Hybrid is using Workspace. Select Local scripting to test Studio directly.");
+            return;
+        }
+
+        var started = Clock.Now;
+        do
+        {
+            var current = bridge.State;
+            if (current.Phase == BridgePhase.Ready && current.Latest is { } reading && reading.At >= started)
+            {
+                _files.Log($"{bridge.Name} test · {reading.Sample.Status} · {reading.Latency.TotalMilliseconds:F1} ms");
+                return;
+            }
+            await Task.Delay(75).ConfigureAwait(false);
+        } while (Clock.Now - started < TimeSpan.FromSeconds(2));
+
+        _files.Log($"{bridge.Name} test · no fresh sample · {DescribeBridge(bridge.Name, bridge.State, Clock.Now)}");
+    }
+
+    internal void TestScreen() =>
+        _files.Log($"Screen test · {DescribeScreen(Volatile.Read(ref _visual)?.Reading ?? ScreenReading.Unknown("Waiting for capture"))}");
+
+    internal void TestMediaPause()
+    {
+        var configuration = Config;
+        if (!configuration.Options.Enabled || Suspended || Volatile.Read(ref _calibrating))
+        {
+            _files.Log("Media test · enable control and finish calibration before testing");
+            return;
+        }
+
+        _media.TestPause(configuration.SelectedApps);
+    }
+    internal void TestMediaResume() => _media.TestResume();
 
     internal async Task StopAsync()
     {
@@ -93,8 +182,7 @@ internal sealed class ResolveEngine
         _media.Stop();
         try
         {
-            await Task.WhenAll(_detectionTasks.Append(_mediaTask)).WaitAsync(TimeSpan.FromSeconds(6))
-                .ConfigureAwait(false);
+            await Task.WhenAll(_tasks).WaitAsync(TimeSpan.FromSeconds(6)).ConfigureAwait(false);
         }
         catch (Exception error)
         {
@@ -104,22 +192,64 @@ internal sealed class ResolveEngine
         _stop.Dispose();
     }
 
+    private async Task MonitorVisualAsync()
+    {
+        var screen = new ScreenPlayback();
+        var previous = new VisualCalibration(null, null);
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(24));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_stop.Token).ConfigureAwait(false))
+            {
+                var now = Clock.Now;
+                var options = Config.Options;
+                var calibration = new VisualCalibration(options.Calibration, options.ReverseCalibration);
+                if (calibration != previous)
+                {
+                    screen.Reset();
+                    previous = calibration;
+                }
+
+                var hint = Volatile.Read(ref _hint);
+                if (hint is not null && now - hint.At > TimeSpan.FromMilliseconds(275))
+                {
+                    hint = null;
+                }
+
+                ScreenReading reading;
+                try
+                {
+                    reading = screen.Read(calibration.Forward, calibration.Reverse, hint, now);
+                }
+                catch (Exception error) when (error is System.ComponentModel.Win32Exception
+                    or System.Runtime.InteropServices.ExternalException or InvalidOperationException or ArgumentException)
+                {
+                    screen.Reset();
+                    reading = ScreenReading.Unknown($"Screen capture error · {error.GetType().Name}");
+                    _files.Log($"{reading.Status} · {error.Message}");
+                }
+
+                Volatile.Write(ref _visual, new VisualSample(calibration, reading, Clock.Now));
+            }
+        }
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested)
+        {
+        }
+    }
+
     private async Task DetectAsync()
     {
-        var detector = new PlaybackDetector();
-        var screen = new ScreenPlayback();
+        var detector = new TimecodeEvidence();
         var gate = new TransportGate();
-        var previousDetection = Config.Options.Detection;
-        ScreenCalibration? previousCalibration = null;
-        ScreenCalibration? previousReverse = null;
         ScriptBridge.Reading? lastReading = null;
-        var previousActivity = TimelineActivity.Unavailable;
-        string? lastConnection = null;
+        var timecode = TimelineActivity.Unavailable;
         var lastDecision = default(TransportDecision);
-        var nextDiagnostics = TimeSpan.Zero;
-        string signals = "";
+        var lastEvidence = TimeSpan.Zero;
+        string? lastConnection = null;
         Configuration? previousConfig = null;
         long previousEngagement = 0;
+        var nextDiagnostics = TimeSpan.Zero;
+        var signals = "";
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(12));
         try
         {
@@ -129,88 +259,92 @@ internal sealed class ResolveEngine
                 var options = config.Options;
                 var now = Clock.Now;
                 var suspended = Suspended || Volatile.Read(ref _calibrating);
-                if (previousDetection != options.Detection || previousCalibration != options.Calibration ||
-                    previousReverse != options.ReverseCalibration)
-                {
-                    detector.Observe(null, now);
-                    screen.Reset();
-                    lastReading = null;
-                    previousActivity = TimelineActivity.Unavailable;
-                    gate.Observe(TimelineActivity.Unavailable, false, now, TimeSpan.Zero, TimeSpan.Zero);
-                    previousDetection = options.Detection;
-                    previousCalibration = options.Calibration;
-                    previousReverse = options.ReverseCalibration;
-                }
-
-                var bridge = options.Detection switch
+                var workspace = _menu.State;
+                var studio = _studio.State;
+                var source = options.Detection switch
                 {
                     DetectionMode.MenuScript => _menu,
                     DetectionMode.StudioLocal => _studio,
-                    DetectionMode.HybridAutomatic => _menu.Connected ? _menu : _studio,
+                    DetectionMode.HybridAutomatic => PreferWorkspace(workspace) ? _menu : _studio,
                     _ => null
                 };
-                var reading = bridge?.Latest;
-                var pending = bridge?.Pending;
-                var busy = pending is not null && now - pending.Started >= ScriptBridge.ResponseBudget;
-                var fresh = !busy && reading?.Sample.Point is not null &&
-                    now - reading.At <= TimeSpan.FromMilliseconds(165);
-
+                var api = source == _menu ? workspace : source == _studio ? studio : null;
+                var reading = api?.Latest;
+                var fresh = api?.Phase == BridgePhase.Ready && !api.Busy(now) &&
+                    reading?.Sample.Point is not null && now - reading.At <= TimeSpan.FromMilliseconds(165);
                 if (!fresh)
                 {
                     if (lastReading is not null)
                     {
-                        previousActivity = detector.Observe(null, now);
+                        timecode = detector.Observe(null, now);
                         lastReading = null;
                     }
                 }
                 else if (!ReferenceEquals(reading, lastReading))
                 {
-                    previousActivity = detector.Observe(reading!.Sample.Point, reading.At);
+                    timecode = detector.Observe(reading!.Sample.Point, reading.At);
                     lastReading = reading;
                 }
 
-                var hint = options.Detection == DetectionMode.HybridAutomatic ? Volatile.Read(ref _hint) : null;
-                if (hint is not null && now - hint.At > TimeSpan.FromMilliseconds(275))
+                var capture = Volatile.Read(ref _visual);
+                var screen = capture is not null &&
+                    capture.Calibration == new VisualCalibration(options.Calibration, options.ReverseCalibration) &&
+                    now - capture.At <= TimeSpan.FromMilliseconds(120)
+                    ? capture.Reading : ScreenReading.Unknown("Waiting for independent screen sample");
+                var decision = HybridTransport.Decide(timecode, fresh, screen.Activity,
+                    screen.ShortcutConfirmed, screen.DualCalibration);
+                var connection = ConnectionText(source, api, screen, fresh, now);
+                var active = decision.Source switch
                 {
-                    hint = null;
-                }
-
-                var visual = screen.Read(options.Calibration, options.ReverseCalibration, hint, now);
-                var decision = HybridTransport.Decide(previousActivity, fresh, visual.Activity,
-                    visual.ShortcutConfirmed, visual.DualCalibration);
-                var connection = bridge is null ? visual.Status :
-                    ConnectionText(options, bridge, reading, busy, decision);
-
-                if (decision != lastDecision || connection != lastConnection || now >= nextDiagnostics)
-                {
-                    signals = Describe(bridge, reading, pending, busy, fresh, previousActivity, visual, hint, decision, now);
-                    nextDiagnostics = now + TimeSpan.FromMilliseconds(250);
-                }
+                    TransportSource.Visual => "Screen transport",
+                    TransportSource.VisualWithShortcut => "Screen + shortcut",
+                    TransportSource.Timecode => $"{source?.Name} timecode",
+                    _ => "No confirmed transport"
+                };
 
                 if (decision != lastDecision || connection != lastConnection)
                 {
-                    _files.Log($"Transport {lastDecision.Activity} → {decision.Activity} · {connection} · {signals}");
+                    _files.Log($"Transport {lastDecision.Activity} → {decision.Activity} · {active} · {connection} · {DescribeScreen(screen)}");
                     lastDecision = decision;
                     lastConnection = connection;
+                    nextDiagnostics = TimeSpan.Zero;
                 }
 
-                gate.Observe(decision.Activity, options.Enabled && !suspended, now,
-                    TimeSpan.FromMilliseconds(options.PauseDelay), TimeSpan.FromMilliseconds(options.ResumeDelay));
+                if (now >= nextDiagnostics)
+                {
+                    var fallback = source is not null && !fresh && decision.Source is TransportSource.Visual or TransportSource.VisualWithShortcut;
+                    var input = Volatile.Read(ref _hint);
+                    var key = input is not null && now - input.At <= TimeSpan.FromMilliseconds(275) ? input.Key.ToString() : "—";
+                    signals = $"Selected: {DetectionName(options.Detection)}   |   Active: {active}   |   Fallback: {(fallback ? "screen active" : "—")}" +
+                        $"\n{DescribeBridge("Studio", studio, now)}\n{DescribeBridge("Workspace", workspace, now)}" +
+                        $"\n{DescribeScreen(screen)}   |   Key: {key}";
+                    nextDiagnostics = now + TimeSpan.FromMilliseconds(200);
+                }
+
+                var enabled = options.Enabled && !suspended;
+                if (decision.Activity != TimelineActivity.Unavailable)
+                {
+                    lastEvidence = now;
+                }
+
+                // Keep an already-owned pause through a short evidence handoff. Missing evidence
+                // cannot engage the gate, and the displayed transport remains Unavailable.
+                if (!enabled || decision.Activity != TimelineActivity.Unavailable || !gate.Engaged ||
+                    now - lastEvidence > TimeSpan.FromMilliseconds(135))
+                {
+                    gate.Observe(decision.Activity, enabled, now,
+                        TimeSpan.FromMilliseconds(options.PauseDelay), TimeSpan.FromMilliseconds(options.ResumeDelay));
+                }
 
                 var engagement = gate.Engaged ? gate.Engagement : 0;
                 if (previousEngagement != engagement || !ReferenceEquals(previousConfig, config))
                 {
-                    _media.SetPlan(new MediaPlan(engagement, options.Mode, config.SelectedApps,
-                        options.DuckVolume / 100f));
+                    _media.SetPlan(new MediaPlan(engagement, options.Mode, config.SelectedApps, options.DuckVolume / 100f));
                     previousEngagement = engagement;
                     previousConfig = config;
                 }
 
-                var status = new EngineStatus(decision.Activity, connection, suspended, signals);
-                if (Status != status)
-                {
-                    Volatile.Write(ref _status, status);
-                }
+                Volatile.Write(ref _status, new EngineStatus(decision.Activity, connection, suspended, active, signals));
             }
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested)
@@ -220,63 +354,65 @@ internal sealed class ResolveEngine
         {
             _media.SetPlan(MediaPlan.Inactive);
             Volatile.Write(ref _status, new EngineStatus(TimelineActivity.Unavailable, "Detection error · see Diagnostics", false));
-            _files.Log($"Resolve detector failed ({error.GetType().Name})");
+            _files.Log($"Resolve detector failed · {error.GetType().Name} · {error.Message}");
         }
     }
 
-    private static string ConnectionText(Settings options, ScriptBridge bridge, ScriptBridge.Reading? reading,
-        bool busy, TransportDecision decision)
+    private static string ConnectionText(ScriptBridge? source, ScriptBridge.Snapshot? api, ScreenReading screen,
+        bool fresh, TimeSpan now)
     {
-        if (busy)
+        if (source is null || api is null)
         {
-            return reading?.Sample.Point is not null ? $"{reading.Sample.Status} · API busy" : "Resolve scripting busy";
+            return screen.Activity != TimelineActivity.Unavailable ? "Screen controls recognized" : screen.Status;
         }
 
-        if (reading is not null)
+        return api.Phase switch
         {
-            return reading.Sample.Status;
-        }
-
-        if (decision.Source is TransportSource.Visual or TransportSource.VisualWithShortcut)
-        {
-            return "Connected · screen transport";
-        }
-
-        return options.Detection switch
-        {
-            DetectionMode.HybridAutomatic => "Waiting for Resolve • calibrate screen fallback",
-            DetectionMode.StudioLocal => "Waiting for Resolve Studio local scripting",
-            _ => $"Waiting for Resolve {bridge.Name} script"
+            BridgePhase.Ready when api.Busy(now) => $"{source.Name} API busy",
+            BridgePhase.Ready when fresh => $"{api.Latest!.Sample.Status} · {source.Name}",
+            BridgePhase.Ready => api.Latest?.Sample.Point is null
+                ? api.Latest?.Sample.Status ?? $"{source.Name} handshake accepted"
+                : $"{source.Name} waiting for fresh timecode",
+            BridgePhase.Handshake => $"{source.Name} handshake pending",
+            BridgePhase.Fault => $"{source.Name} connection failed · see Diagnostics",
+            _ => source.Name == "Workspace" ? "Waiting for Workspace script" : "Waiting for Studio Local scripting"
         };
     }
 
-    private static string Describe(ScriptBridge? bridge, ScriptBridge.Reading? reading, ScriptBridge.Request? pending,
-        bool busy, bool fresh, TimelineActivity timecode, ScreenReading visual, TransportHint? hint,
-        TransportDecision decision, TimeSpan now)
+    private static string DescribeBridge(string name, ScriptBridge.Snapshot state, TimeSpan now)
     {
-        var method = decision.Source switch
-        {
-            TransportSource.Visual => "Screen · high confidence",
-            TransportSource.VisualWithShortcut => "Screen + shortcut · high confidence",
-            TransportSource.Timecode => "Timecode cadence · inferred",
-            _ => "No confirmed transport"
-        };
-        var api = reading is null ? "no sample" :
-            $"{(fresh ? timecode : TimelineActivity.Unavailable)} · {reading.Latency.TotalMilliseconds:F1} ms round trip";
-        if (busy && pending is not null)
-        {
-            api += $" · {pending.Method} pending {(now - pending.MethodStarted).TotalMilliseconds:F0} ms";
-        }
-
-        var timecodeText = reading?.Sample.Point is not null
-            ? $" · TC {reading.Raw[(reading.Raw.LastIndexOf('\t') + 1)..]}"
-            : "";
-        var reverse = visual.Reverse?.ToString() ?? "uncalibrated";
-        return $"{method} | {bridge?.Name ?? "API off"}: {api}{timecodeText}" +
-            $" | Screen: {visual.Forward}/{reverse} ({visual.Status}) | Key: {hint?.Key.ToString() ?? "—"}" +
-            (string.IsNullOrEmpty(bridge?.Timings) ? "" : $"{Environment.NewLine}Last API calls: {bridge.Timings}");
+        var contact = state.LastContact?.ToString("HH:mm:ss.fff") ?? "—";
+        var timecode = state.Latest is { Sample.Point: not null } reading
+            ? reading.Raw[(reading.Raw.LastIndexOf('\t') + 1)..] : "—";
+        var latency = state.Latest is not null ? $"{state.Latest.Latency.TotalMilliseconds:F1} ms" : "—";
+        var pending = state.Pending is { } request && state.Busy(now)
+            ? $" · {request.Method} pending {(now - request.MethodStarted).TotalMilliseconds:F0} ms" : "";
+        var phase = state.Phase == BridgePhase.Ready ? $"{ScriptBridge.Protocol} handshake accepted" : state.Phase.ToString();
+        var detail = string.IsNullOrEmpty(state.Detail) ? "" : $"\n{state.Detail}";
+        var timings = string.IsNullOrEmpty(state.Timings) ? "" : $"\n{name} calls: {state.Timings}";
+        return $"{name}: {phase} · last contact {contact} · TC {timecode} · API {latency} · {state.Timeouts} timeouts{pending}{detail}{timings}";
     }
 
+    private static string DescribeScreen(ScreenReading screen)
+    {
+        var forward = DescribeMatch(screen.Forward);
+        var reverse = screen.Reverse is { } match ? DescribeMatch(match) : "uncalibrated";
+        return $"Screen: {screen.Activity} · forward {forward} · reverse {reverse} · {screen.Status}";
+    }
+
+    private static string DescribeMatch(IndicatorMatch match) => match.Activity == TimelineActivity.Unavailable
+        ? "unknown" : $"{match.Activity} ({match.Confidence:P0} match)";
+
+    private static string DetectionName(DetectionMode mode) => mode switch
+    {
+        DetectionMode.HybridAutomatic => "Hybrid — Automatic",
+        DetectionMode.MenuScript => "Workspace script",
+        DetectionMode.StudioLocal => "Local scripting",
+        _ => "Screen transport"
+    };
+
+    private readonly record struct VisualCalibration(ScreenCalibration? Forward, ScreenCalibration? Reverse);
+    private sealed record VisualSample(VisualCalibration Calibration, ScreenReading Reading, TimeSpan At);
     private sealed record Configuration(Settings Options, FrozenSet<string> SelectedApps)
     {
         internal static Configuration From(Settings options) =>

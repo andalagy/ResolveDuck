@@ -3,7 +3,7 @@ using System.Text;
 
 namespace ResolveDuck.App.Resolve;
 
-internal sealed class StudioScript(string prefix, Func<bool> selected, Func<bool> connected,
+internal sealed class StudioScript(string prefix, Func<bool> selected, Func<bool> listening, Func<bool> connected,
     Action<string> log)
 {
     internal async Task RunAsync(CancellationToken stop)
@@ -25,7 +25,7 @@ internal sealed class StudioScript(string prefix, Func<bool> selected, Func<bool
                         Stop(ref child);
                     }
 
-                    if (child is null && resolve is not null && Clock.Now >= retryAt)
+                    if (child is null && resolve is not null && listening() && Clock.Now >= retryAt)
                     {
                         retryAt = Clock.Now + TimeSpan.FromSeconds(4);
                         child = await StartAsync(resolve, stop).ConfigureAwait(false);
@@ -77,12 +77,26 @@ internal sealed class StudioScript(string prefix, Func<bool> selected, Func<bool
             };
             start.ArgumentList.Add("-i");
             process = Process.Start(start) ?? throw new InvalidOperationException("Could not start FuScript.");
+            process.OutputDataReceived += (_, output) =>
+            {
+                if (output.Data is { } line && line.Contains("ResolveDuck", StringComparison.Ordinal))
+                {
+                    log($"FuScript · {line[..Math.Min(line.Length, 350)]}");
+                }
+            };
+            process.ErrorDataReceived += (_, output) =>
+            {
+                if (output.Data is { Length: > 0 } line)
+                {
+                    log($"FuScript error · {line[..Math.Min(line.Length, 350)]}");
+                }
+            };
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
 
             // Feed short ASCII lines to FuScript's Lua console so Unicode install paths and
             // console line length limits do not constrain the script. Each chunk is a Lua string.
-            var script = ScriptBridge.ScriptWithPrefix(prefix);
+            var script = ScriptBridge.ScriptWithPrefix(prefix, "studio");
             using var startup = CancellationTokenSource.CreateLinkedTokenSource(stop);
             startup.CancelAfter(2_000);
             var writer = process.StandardInput;

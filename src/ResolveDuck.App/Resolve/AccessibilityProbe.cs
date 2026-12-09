@@ -59,10 +59,9 @@ internal static class AccessibilityProbe
         try
         {
             var root = AutomationElement.FromHandle(window);
-            var condition = new OrCondition(
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox));
-            var elements = root.FindAll(TreeScope.Descendants, condition);
+            var names = TransportNames.Select(name => (Condition)new PropertyCondition(
+                AutomationElement.NameProperty, name, PropertyConditionFlags.IgnoreCase)).ToArray();
+            var elements = root.FindAll(TreeScope.Descendants, new OrCondition(names));
             List<string> candidates = [];
             foreach (AutomationElement element in elements)
             {
@@ -77,7 +76,10 @@ internal static class AccessibilityProbe
                 var selection = element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var selected)
                     ? ((SelectionItemPattern)selected).Current.IsSelected.ToString() : "none";
                 var invoke = (bool)element.GetCurrentPropertyValue(AutomationElement.IsInvokePatternAvailableProperty);
-                candidates.Add($"{name.Trim()} · Toggle={toggle} · Selected={selection} · Invoke={invoke}");
+                var bounds = element.Current.BoundingRectangle;
+                var controlType = element.Current.ControlType.ProgrammaticName;
+                candidates.Add($"{name.Trim()} · {controlType} · {bounds.X:F0},{bounds.Y:F0} · " +
+                    $"Toggle={toggle} · Selected={selection} · Invoke={invoke}");
                 if (candidates.Count >= 18)
                 {
                     break;

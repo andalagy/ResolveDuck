@@ -20,3 +20,11 @@ Record the Windows build, Resolve edition and version, detection method, timelin
 - Open a Resolve dialog or start a render with the timeline stopped. An API timeout alone must never pause an external player. Close the dialog and confirm the connection recovers without restarting either app.
 - In **Diagnostics**, compare **Probe UI Automation** output with the timeline stopped and playing. Record each named candidate’s toggle and selection states and whether a provider delays the probe.
 - Set Windows display scaling to 100%, 125%, 150%, 175%, and 200%. At each scale, check the 42-DIP vector header, the native title-bar and taskbar icons, the notification tray, and the executable icon in Explorer. Confirm the detector calibration panel and Diagnostics can be read at the window’s minimum size. Recalibrate the transport after changing Resolve’s DPI or layout.
+
+
+## Workspace handshake and media command isolation
+
+1. Quit older ResolveDuck instances. In this build, select **Workspace script** and install or update the per-user script. Run it once from Workspace and verify the console reports an RD2 handshake. In Diagnostics, confirm **Test Workspace script connection** gets a fresh timecode.
+2. Run the same Workspace script again. Confirm an earlier worker retains its connection and the second invocation reports an actionable pipe error. Switch to screen-only mode and back within the retry window. Confirm the original worker can reconnect. Repeat across a quick ResolveDuck restart with Resolve still open.
+3. With the timeline stopped, start an opted-in media app and leave an unrelated app already paused. Use **Test media pause**, then **Test media resume**. Confirm the selected player resumes from its paused position and the unrelated app remains paused. Repeat with a silent Resolve timeline in place of the diagnostic buttons and check both keyboard and mouse transport.
+4. Open the Resolve console or another window away from the calibrated buttons. Verify the screen detector can still see the uncovered timeline controls. Cover the controls and confirm the detector reports unknown when timecode is also unavailable. Move the window away and check recovery without recalibration when size and DPI match.

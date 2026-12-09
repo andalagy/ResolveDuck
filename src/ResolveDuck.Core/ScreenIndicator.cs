@@ -26,13 +26,30 @@ public static class ScreenIndicator
     }
 
     public static TimelineActivity Classify(ReadOnlySpan<byte> patch, ReadOnlySpan<byte> stopped,
+        ReadOnlySpan<byte> playing) => Measure(patch, stopped, playing).Activity;
+
+    public static IndicatorMatch Measure(ReadOnlySpan<byte> patch, ReadOnlySpan<byte> stopped,
         ReadOnlySpan<byte> playing)
     {
         if (patch.Length != ByteCount || stopped.Length != ByteCount || playing.Length != ByteCount)
         {
-            return TimelineActivity.Unavailable;
+            return new(TimelineActivity.Unavailable, 0);
         }
 
+        var background = 0;
+        var delta = 0;
+        for (var i = 0; i < ByteCount; i += 3)
+        {
+            if (PixelDistance(stopped, playing, i) < 20)
+            {
+                background++;
+                delta += patch[i] + patch[i + 1] + patch[i + 2] - stopped[i] - stopped[i + 1] - stopped[i + 2];
+            }
+        }
+
+        // Correct a small uniform brightness shift, such as hover highlighting.
+        // Independent foreground-vs-background checks still reject occlusion.
+        var offset = background > 0 ? Math.Clamp(delta / (background * 3), -12, 12) : 0;
         var toStopped = 0;
         var toPlaying = 0;
         var separation = 0;
@@ -40,37 +57,41 @@ public static class ScreenIndicator
         for (var i = 0; i < ByteCount; i += 3)
         {
             var difference = PixelDistance(stopped, playing, i);
+            var stoppedDistance = PixelDistance(patch, stopped, i, offset);
+            var playingDistance = PixelDistance(patch, playing, i, offset);
             if (difference >= 45)
             {
                 separation += difference;
-                toStopped += PixelDistance(patch, stopped, i);
-                toPlaying += PixelDistance(patch, playing, i);
+                toStopped += stoppedDistance;
+                toPlaying += playingDistance;
             }
             else
             {
-                surroundingNoise += Math.Min(PixelDistance(patch, stopped, i),
-                    PixelDistance(patch, playing, i));
+                surroundingNoise += Math.Min(stoppedDistance, playingDistance);
             }
         }
 
         if (separation == 0 || surroundingNoise > Size * Size * 19)
         {
-            return TimelineActivity.Unavailable;
+            return new(TimelineActivity.Unavailable, 0);
         }
 
         if (toPlaying <= separation * 0.28 && toStopped >= separation * 0.65)
         {
-            return TimelineActivity.Playing;
+            return new(TimelineActivity.Playing, 1 - (double)toPlaying / separation);
         }
 
         return toStopped <= separation * 0.28 && toPlaying >= separation * 0.65
-            ? TimelineActivity.Stopped
-            : TimelineActivity.Unavailable;
+            ? new(TimelineActivity.Stopped, 1 - (double)toStopped / separation)
+            : new(TimelineActivity.Unavailable, 0);
     }
 
-    private static int PixelDistance(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b, int i) =>
-        Math.Abs(a[i] - b[i]) + Math.Abs(a[i + 1] - b[i + 1]) + Math.Abs(a[i + 2] - b[i + 2]);
+    private static int PixelDistance(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b, int i, int offset = 0) =>
+        Math.Abs(a[i] - b[i] - offset) + Math.Abs(a[i + 1] - b[i + 1] - offset) +
+        Math.Abs(a[i + 2] - b[i + 2] - offset);
 }
+
+public readonly record struct IndicatorMatch(TimelineActivity Activity, double Confidence);
 
 public sealed class IndicatorDebouncer
 {

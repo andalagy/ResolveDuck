@@ -56,10 +56,13 @@ public partial class MainWindow : Window
         Master.IsChecked = _settings.Enabled;
         PauseMode.IsChecked = _settings.Mode == MediaMode.PauseResume;
         DuckMode.IsChecked = _settings.Mode == MediaMode.VolumeDucking;
-        HybridMode.IsChecked = _settings.Detection == DetectionMode.HybridAutomatic;
-        MenuMode.IsChecked = _settings.Detection == DetectionMode.MenuScript;
-        StudioMode.IsChecked = _settings.Detection == DetectionMode.StudioLocal;
-        ScreenMode.IsChecked = _settings.Detection == DetectionMode.ScreenIndicator;
+        DetectionPicker.SelectedIndex = _settings.Detection switch
+        {
+            DetectionMode.MenuScript => 1,
+            DetectionMode.StudioLocal => 2,
+            DetectionMode.ScreenIndicator => 3,
+            _ => 0
+        };
         DuckVolume.Value = _settings.DuckVolume;
         PauseDelay.Value = _settings.PauseDelay;
         ResumeDelay.Value = _settings.ResumeDelay;
@@ -181,9 +184,13 @@ public partial class MainWindow : Window
             return;
         }
 
-        var detection = ScreenMode.IsChecked == true ? DetectionMode.ScreenIndicator :
-            StudioMode.IsChecked == true ? DetectionMode.StudioLocal :
-            MenuMode.IsChecked == true ? DetectionMode.MenuScript : DetectionMode.HybridAutomatic;
+        var detection = DetectionPicker.SelectedIndex switch
+        {
+            1 => DetectionMode.MenuScript,
+            2 => DetectionMode.StudioLocal,
+            3 => DetectionMode.ScreenIndicator,
+            _ => DetectionMode.HybridAutomatic
+        };
         var start = AtLogon.IsChecked == true;
         if (start != _settings.StartWithWindows)
         {
@@ -274,9 +281,15 @@ public partial class MainWindow : Window
         PauseDelayLabel.Text = $"{_settings.PauseDelay} ms";
         ResumeDelayLabel.Text = $"{_settings.ResumeDelay} ms";
         DuckingLevel.Visibility = _settings.Mode == MediaMode.VolumeDucking ? Visibility.Visible : Visibility.Collapsed;
-        HybridSettings.Visibility = _settings.Detection == DetectionMode.HybridAutomatic ? Visibility.Visible : Visibility.Collapsed;
-        MenuSettings.Visibility = _settings.Detection == DetectionMode.MenuScript ? Visibility.Visible : Visibility.Collapsed;
-        StudioSettings.Visibility = _settings.Detection == DetectionMode.StudioLocal ? Visibility.Visible : Visibility.Collapsed;
+        InstallScriptButton.Visibility = _settings.Detection is DetectionMode.MenuScript or DetectionMode.HybridAutomatic
+            ? Visibility.Visible : Visibility.Collapsed;
+        DetectionHelp.Text = _settings.Detection switch
+        {
+            DetectionMode.MenuScript => "Update the script, then run Workspace → Scripts → ResolveDuck in Resolve.",
+            DetectionMode.StudioLocal => "Set External scripting using to Local in Resolve Studio. The screen can take over when the API is busy.",
+            DetectionMode.ScreenIndicator => "Keep the calibrated timeline viewer controls visible on screen.",
+            _ => "Uses Studio Local or Workspace scripting and the calibrated timeline controls."
+        };
         AppHint.Text = _settings.Mode == MediaMode.PauseResume
             ? "Select the Windows media apps ResolveDuck may pause."
             : "Select the Windows audio sessions ResolveDuck may turn down.";
@@ -301,6 +314,7 @@ public partial class MainWindow : Window
 
         var status = _engine.Status;
         ConnectionLabel.Text = status.Connection;
+        ActiveDetector.Text = $"Active · {status.Active}";
         ActivityLabel.Text = status.Activity switch
         {
             TimelineActivity.Playing => "Playing",
@@ -333,6 +347,7 @@ public partial class MainWindow : Window
         if (LogText.IsVisible)
         {
             DiagnosticSignals.Text = status.Signals;
+            DiagnosticMedia.Text = _engine.MediaDiagnostics;
             var text = _files.RecentLog();
             if (LogText.Text != text)
             {
@@ -576,15 +591,43 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void TestResolve(object sender, RoutedEventArgs args) =>
+        await TestBridge(TestResolveButton, workspace: false);
+
+    private async void TestWorkspace(object sender, RoutedEventArgs args) =>
+        await TestBridge(TestWorkspaceButton, workspace: true);
+
+    private async Task TestBridge(Button button, bool workspace)
+    {
+        button.IsEnabled = false;
+        try
+        {
+            await _engine.TestBridgeAsync(workspace);
+        }
+        finally
+        {
+            button.IsEnabled = true;
+        }
+    }
+
+    private void TestScreen(object sender, RoutedEventArgs args) => _engine.TestScreen();
+
+    private void TestMediaPause(object sender, RoutedEventArgs args)
+    {
+        _engine.TestMediaPause();
+    }
+
+    private void TestMediaResume(object sender, RoutedEventArgs args) => _engine.TestMediaResume();
+
     private void CopyLog(object sender, RoutedEventArgs args)
     {
-        var log = _files.RecentLog();
+        var log = $"{_engine.Status.Signals}\n{_engine.MediaDiagnostics}\n\n{_files.AllLogs()}";
         if (log.Length != 0)
         {
             try
             {
                 Clipboard.SetText(log);
-                Notify("Diagnostic log copied");
+                Notify("Diagnostic logs copied");
             }
             catch (ExternalException)
             {

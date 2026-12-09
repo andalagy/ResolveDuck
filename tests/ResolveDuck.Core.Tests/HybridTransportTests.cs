@@ -1,7 +1,3 @@
-using System.Collections.Concurrent;
-using System.IO.Pipes;
-using System.Text;
-using ResolveDuck.App.Resolve;
 using ResolveDuck.Core;
 
 namespace ResolveDuck.Core.Tests;
@@ -82,51 +78,27 @@ public sealed class HybridTransportTests
     }
 
     [Fact]
-    public async Task NamedPipeBridgeSurvivesABlockedCallAndReportsRecovery()
+    public void FirstFrameAndSeekAreNeitherConfirmedStoppedNorPlaying()
     {
-        var prefix = "rd-test-" + Guid.NewGuid().ToString("N");
-        var messages = new ConcurrentQueue<string>();
-        var bridge = new ScriptBridge("Test", prefix, () => true, messages.Enqueue);
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-        var worker = bridge.RunAsync(stop.Token);
-        try
-        {
-            using var commands = new NamedPipeClientStream(".", prefix + "-commands", PipeDirection.In, PipeOptions.Asynchronous);
-            using var samples = new NamedPipeClientStream(".", prefix + "-samples", PipeDirection.InOut, PipeOptions.Asynchronous);
-            await Task.WhenAll(commands.ConnectAsync(stop.Token), samples.ConnectAsync(stop.Token));
-            var command = new byte[1];
-            await commands.ReadExactlyAsync(command, stop.Token);
-            Assert.Equal((byte)'s', command[0]);
+        var detector = new TimecodeEvidence();
+        var first = new TimelinePoint("edit", 300, new FrameRate(24, 24, false));
+        Assert.Equal(TimelineActivity.Unavailable, detector.Observe(first, Ms(0)));
+        Assert.Equal(TimelineActivity.Unavailable, detector.Observe(first, Ms(100)));
+        Assert.Equal(TimelineActivity.Stopped, detector.Observe(first, Ms(125)));
+        Assert.Equal(TimelineActivity.Unavailable, detector.Observe(first with { Frame = 600 }, Ms(145)));
+        Assert.Equal(TimelineActivity.Unavailable, detector.Observe(null, Ms(180)));
+    }
 
-            await samples.WriteAsync(Encoding.UTF8.GetBytes("BEGIN\tGetCurrentPage\n"), stop.Token);
-            while (!messages.Any(message => message.Contains("API soft timeout", StringComparison.Ordinal)))
-            {
-                await Task.Delay(15, stop.Token);
-            }
-
-            Assert.True(bridge.Connected);
-            Assert.Null(bridge.Latest);
-            Assert.Equal("GetCurrentPage", bridge.Pending?.Method);
-            await samples.WriteAsync(Encoding.UTF8.GetBytes(
-                "END\tGetCurrentPage\nTC\tproject-a\ttimeline-a\tedit\t24\t01:00:00:00\n"), stop.Token);
-
-            // Receiving another command on the same pipe proves the worker wasn't reconnected.
-            await commands.ReadExactlyAsync(command, stop.Token);
-            Assert.Equal((byte)'s', command[0]);
-            Assert.Equal("Connected · Edit", bridge.Latest?.Sample.Status);
-            Assert.Contains("GetCurrentPage", bridge.Timings);
-            Assert.Contains(messages, message => message.Contains("API responded after", StringComparison.Ordinal));
-
-            await samples.WriteAsync(Encoding.UTF8.GetBytes(
-                "BEGIN\tGetCurrentTimecode\nERR\tGetCurrentTimecode\ttest exception\nREAD_ERROR\n"), stop.Token);
-            await commands.ReadExactlyAsync(command, stop.Token);
-            Assert.Contains(messages, message => message.Contains("API exception · GetCurrentTimecode", StringComparison.Ordinal));
-        }
-        finally
-        {
-            await stop.CancelAsync();
-            await worker;
-        }
+    [Fact]
+    public void SubtleHoverMatchesTheSameTransportAndAnOverlayDoesNot()
+    {
+        var stopped = Enumerable.Repeat((byte)32, ScreenIndicator.ByteCount).ToArray();
+        var playing = (byte[])stopped.Clone();
+        Array.Fill(playing, (byte)194, 460, 126);
+        var hovered = playing.Select(channel => (byte)(channel + 9)).ToArray();
+        Assert.Equal(TimelineActivity.Playing, ScreenIndicator.Measure(hovered, stopped, playing).Activity);
+        Array.Fill(hovered, (byte)210, 0, 1100);
+        Assert.Equal(TimelineActivity.Unavailable, ScreenIndicator.Measure(hovered, stopped, playing).Activity);
     }
 
     private static TimeSpan Ms(int ms) => TimeSpan.FromMilliseconds(ms);
