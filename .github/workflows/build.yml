@@ -1,0 +1,38 @@
+name: Test and build Windows executables
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        runtime: [win-x64, win-arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Test and publish
+        shell: pwsh
+        run: ./build.ps1 -Runtime ${{ matrix.runtime }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ResolveDuck-${{ matrix.runtime }}
+          path: artifacts/${{ matrix.runtime }}
+          if-no-files-found: error
+
+  lua-bridge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the Lua bridge against simulated Resolve
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes lua5.1
+          lua5.1 tests/bridge/resolve_bridge_test.lua

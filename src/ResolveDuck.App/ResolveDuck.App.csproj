@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>ResolveDuck</AssemblyName>
+    <RootNamespace>ResolveDuck.App</RootNamespace>
+    <!-- WPF owns window creation, so PerMonitorV2 is set before either UI stack initializes. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets/ResolveDuck.ico</ApplicationIcon>
+    <Version>0.1.0</Version>
+    <Product>ResolveDuck</Product>
+    <Description>Local media control for DaVinci Resolve editors</Description>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(ResolveDuckRuntime)' != ''">
+    <RuntimeIdentifier>$(ResolveDuckRuntime)</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <Using Include="System.IO" />
+    <PackageReference Include="NAudio.Wasapi" Version="2.4.0" />
+    <ProjectReference Include="../ResolveDuck.Core/ResolveDuck.Core.csproj" />
+    <Resource Include="Assets/ResolveDuck.ico" />
+    <EmbeddedResource Include="Resolve/ResolveDuck.lua" />
+  </ItemGroup>
+  <Target Name="CopyRedistributionNotices" AfterTargets="Publish" Condition="'$(SelfContained)' == 'true'">
+    <ItemGroup>
+      <_RuntimeLicenses Include="%(ResolvedRuntimePack.PackageDirectory)/LICENSE.TXT"
+                        Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.NETCore.App'" />
+      <_RuntimeLicenses Include="%(ResolvedRuntimePack.PackageDirectory)/THIRD-PARTY-NOTICES.TXT"
+                        Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.NETCore.App'" />
+      <_DesktopLicense Include="%(ResolvedRuntimePack.PackageDirectory)/LICENSE"
+                       Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.WindowsDesktop.App'" />
+    </ItemGroup>
+    <Copy SourceFiles="../../LICENSE;../../THIRD-PARTY-NOTICES.txt" DestinationFolder="$(PublishDir)" />
+    <Copy SourceFiles="@(_RuntimeLicenses)" DestinationFolder="$(PublishDir)licenses/dotnet" />
+    <Copy SourceFiles="@(_DesktopLicense)" DestinationFolder="$(PublishDir)licenses/windows-desktop" />
+  </Target>
+</Project>

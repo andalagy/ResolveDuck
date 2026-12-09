@@ -1,1 +1,81 @@
 # ResolveDuck
+
+ResolveDuck is a free, MIT-licensed Windows companion for DaVinci Resolve. It pauses selected Windows media sessions while the Resolve timeline plays and resumes sessions it paused when you stop editing playback. It reads the timeline transport independently of its audio, so the detection method also applies to silent clips.
+
+ResolveDuck runs locally and requires no account, subscription, telemetry, administrator privileges, or installed Python or .NET runtime. The optional volume ducking mode controls selected app sessions in Windows Volume Mixer.
+
+## Install and use
+
+1. Download the portable **ResolveDuck.exe** for your Windows architecture. Use the x64 build on Intel or AMD PCs, or the ARM64 build on Windows on Arm. Put it in a permanent folder if you plan to enable **Start with Windows**.
+2. Open ResolveDuck, go to **Detection**, and select a method from the table below.
+3. Start Spotify or play a video in Chrome, Edge, or Firefox. In **Control**, check the apps ResolveDuck may manage. App selection starts empty and persists across restarts.
+4. Leave **Pause & resume** selected and **Enabled** on. Play the Resolve timeline. Media in supported sessions pauses in place. Stop the timeline to let it resume. The app uses native pause and play, so it never seeks the player.
+5. Use **Settings** to adjust the pause and resume delays or enable startup at sign-in. **Ctrl+Alt+F9** temporarily suspends or resumes control. The tray menu offers the same controls. Minimize hides the window in the tray by default. Close or choose **Exit** to restore owned media effects and quit.
+
+Windows can display a publisher prompt for the unsigned portable executable. Verify the SHA-256 in the build folder with `Get-FileHash -Algorithm SHA256 .\ResolveDuck.exe` before you run a downloaded copy.
+
+## Resolve detection
+
+| Method | Setup and scope |
+| --- | --- |
+| **Workspace script** | Start here on **Free** or **Studio**. In ResolveDuck, select this method and click **Install Resolve script**. Restart Resolve if the menu needs a refresh, then open a timeline and choose **Workspace → Scripts → ResolveDuck** each time Resolve starts. Availability in Free depends on the Resolve build. The script uses Resolve’s bundled Lua. |
+| **Local scripting** | On **Studio**, set **Preferences → System → General → External scripting using** to **Local**. Select **Local scripting** in ResolveDuck. The app uses FuScript from the running Resolve installation and retries when Resolve restarts. Leave network scripting disabled. |
+| **Screen transport indicator** | Works without scripting when Resolve displays a distinct timeline **Play** state. Select this method and click **Calibrate Play button**. With Resolve focused and the timeline stopped, point at the timeline viewer’s Play button and press **Ctrl+Alt+F10**. Move the pointer away and press the shortcut again to sample the stopped state. Start timeline playback with **Space**, then press the shortcut a third time while the timeline plays. Resolve must remain focused with the calibrated layout, screen scale, and button visible. A mismatch suspends screen detection. |
+
+A saved calibration can supply transport state in either scripting mode when the Play indicator is visible. This helps on builds where timecode reads stall during playback. Clear it in the screen detector settings to use scripting alone.
+
+The script reads the current timecode on Cut, Edit, Color, Fairlight, and Deliver. It checks several consecutive advances against the timeline’s frame rate, recognizes forward and reverse playback at normal speed, and resets when the project, timeline, page, or connection changes. It debounces stops, frame steps, and seeks. A sustained scrub at exactly playback cadence can be indistinguishable from playback to the scripting API. Shuttling at other speeds, loop boundaries, or heavy playback lag can interrupt detection. The screen method reads the Play indicator directly and depends on that control’s visual behavior on the chosen page.
+
+The target detection time for normal-speed playback is under 150 ms. Simulated 23.976–60 fps streams reached that target at the tested sampling intervals. Resolve responsiveness, Windows scheduling, media-player latency, and your delay settings affect real timings. The default added pause delay is 0 ms and the default added resume delay is 160 ms, on top of stop detection.
+
+## Windows media compatibility
+
+Windows 10 version 1809 or newer and Windows 11 provide the required media APIs. The app targets x64 and ARM64. Use an up-to-date Windows build supported by your edition and Resolve version.
+
+- **Spotify Desktop, YouTube in Chrome/Edge/Firefox, and other Windows media apps** can be controlled when they publish a Windows media session with explicit pause and play commands. Use Windows’ media panel to see what a player currently exposes. Some browsers expose a single session for the active tab. A website that does not publish a controllable session cannot be paused by ResolveDuck.
+- **Pause & resume** acts only on the selected live session that was playing when ResolveDuck sent Pause. ResolveDuck waits for acknowledgement and a paused state. It skips resume if the session disappears, identifies new media, or reports a manual override. Windows does not provide an atomic compare-and-pause operation, so simultaneous app and user commands can be ambiguous. A restarted player is treated as a new session.
+- **Volume ducking** applies the selected ceiling to active per-app Windows audio sessions. An already quieter session stays at its current level. On restoration the app preserves user volume changes it can observe. Ducking allows music or video to continue at a lower level.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Waiting for Resolve Workspace script | Start ResolveDuck first, select **Workspace script**, reinstall the script and restart Resolve if needed. Open a timeline and then launch the script from **Workspace → Scripts**. On Free builds that decline the script, use the screen detector. |
+| Studio local scripting unavailable | Confirm you are on Studio, **External scripting using** is **Local**, and both apps are running under the same Windows user and elevation. Try the Workspace script if FuScript is unavailable in your installation. |
+| Connection says there is no timeline | Select a timeline on Cut, Edit, Color, Fairlight, or Deliver. Use the timeline viewer, then start playback. Fusion and Media do not expose the documented timeline timecode. |
+| Scripting connects and timecode stalls while the timeline plays | Calibrate the timeline Play indicator, then use it by itself or alongside scripting. Published tests observed active-playback polling timeouts on Studio 21.0.2.4. |
+| Screen method cannot recognize the Play button | Restore the Resolve window layout and scale used for calibration. Avoid the source viewer, hover highlights, tooltips, overlays, and modal windows. Recalibrate after a page or layout change. If stopped and playing look identical, use a different Resolve page or scripting method. |
+| Browser or Spotify missing | Start playback and check Windows’ media panel. Confirm browser media-key integration is enabled. Try a different browser or use Volume ducking if only a Windows audio session is available. |
+| Media stays paused after an edit | Check whether the media app restarted, the active tab or track changed, or Windows declined the request in **Diagnostics**. Resume it manually in that case. A forced termination or Windows shutdown may interrupt restoration. |
+| Shortcut unavailable | Use the tray or window’s **Suspend** button, or release **Ctrl+Alt+F9** in the other app. |
+| Startup fails after moving the executable | Open ResolveDuck at its new location and switch **Start with Windows** off and back on. |
+
+Diagnostics live in `%LOCALAPPDATA%\ResolveDuck\ResolveDuck.log`. Logs record connection and control events without project or track titles. ResolveDuck stores preferences and the optional small calibration samples locally in the same folder. To uninstall, disable **Start with Windows**, exit from the tray, and delete the executable. You can remove `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Scripts\Utility\ResolveDuck.lua` and `%LOCALAPPDATA%\ResolveDuck` to remove the script and its local data.
+
+## Build and test
+
+Install the .NET SDK version pinned in [global.json](global.json). The build restores locked NuGet dependencies, runs the engine test suite, and publishes a self-contained single-file Windows executable with license notices and a SHA-256 checksum. Resolve and Lua are unnecessary for building the executable.
+
+~~~powershell
+.\build.ps1
+.\build.ps1 -Runtime win-arm64
+~~~
+
+~~~bash
+./build.sh win-x64
+./build.sh win-arm64
+~~~
+
+Build output is under `artifacts/win-x64` or `artifacts/win-arm64`. CI also runs the Resolve Lua script against a simulated Resolve installation. To run that check locally, use `lua5.1 tests/bridge/resolve_bridge_test.lua` from the repository root.
+
+| Folder | Contents |
+| --- | --- |
+| `src/ResolveDuck.Core` | Frame cadence, SMPTE timecode, debounce, calibration classification, and media ownership. |
+| `src/ResolveDuck.App` | Windows desktop UI, tray, settings, the Resolve bridge, GSMTC, and Windows audio. |
+| `tests` | xUnit tests and the Lua protocol harness. |
+
+The automated tests are platform-independent simulations. The Windows executables were cross-built on Linux. Live Resolve, Windows media sessions, tray and hotkeys, screen calibration, and end-to-end latency still need a Windows integration pass. See [Windows validation](docs/windows-validation.md) and [API research](docs/api-research.md).
+
+## License
+
+ResolveDuck is open source under the [MIT license](LICENSE). Dependencies and their notices are listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). DaVinci Resolve is a separate application from Blackmagic Design.

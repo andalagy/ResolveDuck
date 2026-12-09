@@ -1,0 +1,221 @@
+<Window x:Class="ResolveDuck.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="ResolveDuck" Icon="Assets/ResolveDuck.ico"
+        Width="690" Height="675" MinWidth="560" MinHeight="548"
+        Background="{StaticResource Canvas}" Foreground="{StaticResource Text}"
+        FontFamily="Segoe UI" FontSize="13" WindowStartupLocation="CenterScreen"
+        UseLayoutRounding="True" SnapsToDevicePixels="True">
+    <Grid Margin="23,17,23,14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <DockPanel LastChildFill="True" Margin="0,0,0,17">
+            <ToggleButton x:Name="Master" DockPanel.Dock="Right" Style="{StaticResource Switch}" Click="SettingsChanged"
+                          AutomationProperties.Name="Enable ResolveDuck" VerticalAlignment="Center" />
+            <Image Source="Assets/ResolveDuck.ico" Width="42" Height="42" DockPanel.Dock="Left" Margin="0,0,10,0" />
+            <StackPanel VerticalAlignment="Center">
+                <TextBlock Text="ResolveDuck" FontSize="25" FontWeight="SemiBold" />
+                <TextBlock Text="Media control for DaVinci Resolve" Style="{StaticResource Subtle}" />
+            </StackPanel>
+        </DockPanel>
+
+        <Grid Grid.Row="1" Margin="0,0,0,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="10" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Text="Resolve connection" Style="{StaticResource Subtle}" />
+                    <TextBlock x:Name="ConnectionLabel" Text="Connecting" FontWeight="SemiBold" Margin="0,3,0,0" />
+                </StackPanel>
+            </Border>
+            <Border Grid.Column="2" Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Text="Timeline transport" Style="{StaticResource Subtle}" />
+                    <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                        <Ellipse x:Name="ActivityDot" Width="8" Height="8" Fill="{StaticResource Muted}" Margin="0,0,7,0" />
+                        <TextBlock x:Name="ActivityLabel" Text="Unavailable" FontWeight="SemiBold" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <TabControl Grid.Row="2">
+            <TabItem Header="Control">
+                <Grid Margin="0,13,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <StackPanel>
+                        <TextBlock Text="Playback mode" Style="{StaticResource Heading}" Margin="0,0,0,7" />
+                        <UniformGrid Columns="2">
+                            <RadioButton x:Name="PauseMode" GroupName="MediaMode" Content="Pause &amp; resume"
+                                         Click="SettingsChanged" Margin="0,0,5,0" />
+                            <RadioButton x:Name="DuckMode" GroupName="MediaMode" Content="Volume ducking"
+                                         Click="SettingsChanged" Margin="5,0,0,0" />
+                        </UniformGrid>
+                        <Grid x:Name="DuckingLevel" Margin="0,10,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="44" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Volume ceiling" VerticalAlignment="Center" />
+                            <Slider Grid.Column="1" x:Name="DuckVolume" Minimum="0" Maximum="100" TickFrequency="1"
+                                    IsSnapToTickEnabled="True" ValueChanged="SettingsChanged" Margin="10,0"
+                                    AutomationProperties.Name="Ducking volume ceiling" />
+                            <TextBlock Grid.Column="2" x:Name="DuckVolumeLabel" VerticalAlignment="Center" />
+                        </Grid>
+                    </StackPanel>
+
+                    <Grid Grid.Row="1" Margin="0,17,0,0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="External apps" Style="{StaticResource Heading}" />
+                        <TextBlock x:Name="AppHint" Grid.Row="1" Style="{StaticResource Subtle}" Margin="0,3,0,8" />
+                        <Border Grid.Row="2" Style="{StaticResource Card}" Padding="0" ClipToBounds="True">
+                            <Grid>
+                                <TextBlock x:Name="EmptyApps" Text="Play something in Spotify or a browser to discover its media session."
+                                           Style="{StaticResource Subtle}" Margin="13,12" />
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                    <ItemsControl x:Name="AppsList">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Padding="12,8" BorderThickness="0,0,0,1"
+                                                        BorderBrush="{StaticResource Rule}">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <CheckBox Content="{Binding Name}" IsChecked="{Binding Selected, Mode=OneWay}"
+                                                                  Tag="{Binding Key}" Click="AppSelectionChanged"
+                                                                  ToolTip="{Binding Key}" />
+                                                        <TextBlock Grid.Column="1" Text="{Binding Status}" Style="{StaticResource Subtle}"
+                                                                   VerticalAlignment="Center" Margin="6,0,0,0" />
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </Grid>
+            </TabItem>
+
+            <TabItem Header="Detection">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="0,13,4,0">
+                        <TextBlock Text="Resolve playback detector" Style="{StaticResource Heading}" Margin="0,0,0,7" />
+                        <RadioButton x:Name="MenuMode" GroupName="DetectionMode" Content="Workspace script · Free and Studio"
+                                     Click="SettingsChanged" Margin="0,0,0,5" />
+                        <RadioButton x:Name="StudioMode" GroupName="DetectionMode" Content="Local scripting · Studio"
+                                     Click="SettingsChanged" Margin="0,0,0,5" />
+                        <RadioButton x:Name="ScreenMode" GroupName="DetectionMode" Content="Screen transport indicator · no scripting"
+                                     Click="SettingsChanged" Margin="0,0,0,10" />
+                        <Border x:Name="MenuSettings" Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="Install the per-user Lua script. Open a timeline in Resolve and run Workspace → Scripts → ResolveDuck each time Resolve starts."
+                                           Style="{StaticResource Subtle}" Margin="0,0,0,9" />
+                                <Button Content="Install Resolve script" Click="InstallScript" HorizontalAlignment="Left" />
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="StudioSettings" Style="{StaticResource Card}" Visibility="Collapsed">
+                            <TextBlock Text="In Resolve Studio, set Preferences → System → General → External scripting using to Local. ResolveDuck connects while Studio is running."
+                                       Style="{StaticResource Subtle}" />
+                        </Border>
+                        <Border x:Name="ScreenSettings" Style="{StaticResource Card}" Visibility="Collapsed">
+                            <StackPanel>
+                                <TextBlock Text="Calibrate the Play button in Resolve’s timeline viewer. Keep the same layout and leave Resolve in the foreground."
+                                           Style="{StaticResource Subtle}" Margin="0,0,0,8" />
+                                <WrapPanel>
+                                    <Button x:Name="CalibrateButton" Content="Calibrate Play button" Click="BeginCalibration" Margin="0,0,7,4" />
+                                    <Button x:Name="ClearCalibrationButton" Content="Clear calibration" Click="ClearCalibration"
+                                            Margin="0,0,7,4" />
+                                    <Button x:Name="CancelCalibrateButton" Content="Cancel" Click="CancelCalibration"
+                                            Visibility="Collapsed" Margin="0,0,0,4" />
+                                </WrapPanel>
+                                <TextBlock x:Name="CalibrationHelp" Style="{StaticResource Subtle}" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <TabItem Header="Settings">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="0,13,4,0">
+                        <TextBlock Text="Timing" Style="{StaticResource Heading}" Margin="0,0,0,6" />
+                        <Border Style="{StaticResource Card}" Margin="0,0,0,13">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="100" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="72" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="30" />
+                                    <RowDefinition Height="30" />
+                                </Grid.RowDefinitions>
+                                <TextBlock Text="Pause delay" VerticalAlignment="Center" />
+                                <Slider Grid.Column="1" x:Name="PauseDelay" Minimum="0" Maximum="2000"
+                                        ValueChanged="SettingsChanged" TickFrequency="10" IsSnapToTickEnabled="True"
+                                        AutomationProperties.Name="Pause delay in milliseconds" Margin="0,0,9,0" />
+                                <TextBlock Grid.Column="2" x:Name="PauseDelayLabel" VerticalAlignment="Center" />
+                                <TextBlock Grid.Row="1" Text="Resume delay" VerticalAlignment="Center" />
+                                <Slider Grid.Row="1" Grid.Column="1" x:Name="ResumeDelay" Minimum="0" Maximum="2000"
+                                        ValueChanged="SettingsChanged" TickFrequency="10" IsSnapToTickEnabled="True"
+                                        AutomationProperties.Name="Resume delay in milliseconds" Margin="0,0,9,0" />
+                                <TextBlock Grid.Row="1" Grid.Column="2" x:Name="ResumeDelayLabel" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                        <TextBlock Text="Windows" Style="{StaticResource Heading}" Margin="0,0,0,6" />
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <CheckBox x:Name="AtLogon" Content="Start with Windows" Click="SettingsChanged" Margin="0,0,0,11" />
+                                <CheckBox x:Name="ToTray" Content="Minimize to system tray" Click="SettingsChanged" Margin="0,0,0,11" />
+                                <CheckBox x:Name="HotkeyEnabled" Content="Suspend or resume with Ctrl+Alt+F9" Click="SettingsChanged" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <TabItem Header="Diagnostics">
+                <Grid Margin="0,13,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <DockPanel Margin="0,0,0,7">
+                        <Button DockPanel.Dock="Right" Content="Copy" Click="CopyLog" Margin="7,0,0,0" />
+                        <Button DockPanel.Dock="Right" Content="Open log folder" Click="OpenLog" />
+                        <TextBlock Text="Activity log" Style="{StaticResource Heading}" VerticalAlignment="Center" />
+                    </DockPanel>
+                    <TextBox Grid.Row="1" x:Name="LogText" IsReadOnly="True" Background="{StaticResource Panel}"
+                             Foreground="{StaticResource Text}" BorderBrush="{StaticResource Rule}" Padding="9"
+                             FontFamily="Cascadia Mono, Consolas" FontSize="12"
+                             TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Diagnostic log" />
+                </Grid>
+            </TabItem>
+        </TabControl>
+
+        <DockPanel Grid.Row="3" Margin="0,12,0,0">
+            <Button x:Name="Suspend" DockPanel.Dock="Right" Content="Suspend" Click="ToggleSuspend" Margin="7,0,0,0" />
+            <TextBlock x:Name="Footer" Style="{StaticResource Subtle}" VerticalAlignment="Center" />
+        </DockPanel>
+    </Grid>
+</Window>

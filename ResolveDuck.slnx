@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ResolveDuck.App/ResolveDuck.App.csproj" />
+    <Project Path="src/ResolveDuck.Core/ResolveDuck.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ResolveDuck.Core.Tests/ResolveDuck.Core.Tests.csproj" />
+  </Folder>
+</Solution>
