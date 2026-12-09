@@ -1,0 +1,58 @@
+name: Publish Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing draft release tag
+        required: true
+        type: string
+      build_run:
+        description: Successful Windows build workflow run ID
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+      BUILD_RUN: ${{ inputs.build_run }}
+    steps:
+      - name: Verify draft and build provenance
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$BUILD_RUN" =~ ^[0-9]+$ ]]
+          draft=$(gh release view "$TAG" --json isDraft,targetCommitish)
+          jq -e '.isDraft' <<< "$draft"
+          run=$(gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN")
+          jq -e --arg sha "$(jq -r .targetCommitish <<< "$draft")" '
+            .conclusion == "success" and .event == "push" and .head_branch == "main"
+            and .path == ".github/workflows/build.yml" and .head_sha == $sha
+          ' <<< "$run"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ResolveDuck-win-*
+          path: builds
+          run-id: ${{ inputs.build_run }}
+          github-token: ${{ github.token }}
+      - name: Package and verify both builds
+        run: |
+          mkdir release
+          for runtime in win-x64 win-arm64; do
+            archive="$PWD/release/ResolveDuck-$TAG-$runtime.zip"
+            (cd "builds/ResolveDuck-$runtime"
+             sha256sum -c SHA256SUMS.txt
+             zip -q -0 -r "$archive" ResolveDuck.exe SHA256SUMS.txt LICENSE THIRD-PARTY-NOTICES.txt licenses)
+            unzip -tq "$archive"
+          done
+          (cd release && sha256sum ./*.zip > SHA256SUMS.txt)
+      - name: Upload assets and publish
+        run: |
+          gh release upload "$TAG" release/*.zip release/SHA256SUMS.txt
+          gh release edit "$TAG" --draft=false
