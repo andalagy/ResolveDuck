@@ -15,6 +15,7 @@ local function scenario(name, inputs, expected, use_global, late_start)
     local exceptions = 0
     local sample = 0
     local setting_reads = 0
+    local calls = {}
     local function current() return inputs[sample] end
 
     local timeline = {
@@ -69,6 +70,7 @@ local function scenario(name, inputs, expected, use_global, late_start)
                 if started then
                     assert(not active_call)
                     active_call = started
+                    calls[sample][#calls[sample] + 1] = started
                 elseif finished or failed then
                     assert(finished == active_call or failed == active_call)
                     if failed then
@@ -94,7 +96,10 @@ local function scenario(name, inputs, expected, use_global, late_start)
                     return "READY\tRD2"
                 end
                 sample = sample + 1
-                if sample <= #inputs then return "S\t" .. sample end
+                if sample <= #inputs then
+                    calls[sample] = {}
+                    return (inputs[sample].kind or "S") .. "\t" .. sample
+                end
             end
         }
     }
@@ -143,7 +148,7 @@ local function scenario(name, inputs, expected, use_global, late_start)
     assert(exceptions == expected_errors, name .. ": unexpected API exception count")
     passed = passed + 1
     print("PASS " .. name)
-    return setting_reads
+    return setting_reads, calls
 end
 
 assert(scenario("Read-only timecodes and timeline scope", {
@@ -169,5 +174,28 @@ scenario("External binding, missing timeline, unreadable pages and recovery", {
     "NO_RESOLVE", "NO_TIMELINE", "NO_TIMELINE", "PAGE", "READ_ERROR",
     "TC\tproject-a\ttimeline-a\tcolor\t25\t01:00:00:18"
 })
+
+local diagnostic_rate_reads, diagnostic_calls = scenario("Native diagnostic caches scope and reads only timecode", {
+    { kind = "T", tc = "01:00:00:01", rate = "24" },
+    { kind = "T", tc = "01:00:00:02", project = "project-b", timeline = "timeline-b", page = "cut", rate = "25" },
+    { kind = "T" },
+    { kind = "T", tc = "01:00:00:03" },
+    { kind = "T", api_error = true },
+    { kind = "T", tc = "02:00:00:00", timeline = "timeline-b", rate = "25" }
+}, {
+    "TC\tproject-a\ttimeline-a\tedit\t24\t01:00:00:01",
+    "TC\tproject-a\ttimeline-a\tedit\t24\t01:00:00:02",
+    "READ_ERROR",
+    "TC\tproject-a\ttimeline-a\tedit\t24\t01:00:00:03",
+    "READ_ERROR",
+    "TC\tproject-a\ttimeline-b\tedit\t25\t02:00:00:00"
+})
+assert(diagnostic_rate_reads == 2)
+local bind_calls = "ScriptApp,GetProjectManager,GetCurrentProject,GetCurrentTimeline,GetCurrentPage,GetProjectId,GetTimelineId,GetTimelineRate,GetCurrentTimecode"
+assert(table.concat(diagnostic_calls[1], ",") == bind_calls)
+for index = 2, 5 do
+    assert(table.concat(diagnostic_calls[index], ",") == "GetCurrentTimecode")
+end
+assert(table.concat(diagnostic_calls[6], ",") == bind_calls)
 
 print(passed .. " Lua bridge scenarios passed")

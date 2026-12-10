@@ -61,6 +61,7 @@ public partial class MainWindow : Window
             DetectionMode.MenuScript => 1,
             DetectionMode.StudioLocal => 2,
             DetectionMode.ScreenIndicator => 3,
+            DetectionMode.StudioLocalDiagnostic => 4,
             _ => 0
         };
         DuckVolume.Value = _settings.DuckVolume;
@@ -189,6 +190,7 @@ public partial class MainWindow : Window
             1 => DetectionMode.MenuScript,
             2 => DetectionMode.StudioLocal,
             3 => DetectionMode.ScreenIndicator,
+            4 => DetectionMode.StudioLocalDiagnostic,
             _ => DetectionMode.HybridAutomatic
         };
         var start = AtLogon.IsChecked == true;
@@ -276,6 +278,7 @@ public partial class MainWindow : Window
 
     private void RefreshSettingsUi()
     {
+        var nativeDiagnostic = _settings.Detection == DetectionMode.StudioLocalDiagnostic;
         Master.Content = _settings.Enabled ? "Enabled" : "Disabled";
         DuckVolumeLabel.Text = $"{_settings.DuckVolume}%";
         PauseDelayLabel.Text = $"{_settings.PauseDelay} ms";
@@ -286,11 +289,21 @@ public partial class MainWindow : Window
         DetectionHelp.Text = _settings.Detection switch
         {
             DetectionMode.MenuScript => "Update the script, then run Workspace → Scripts → ResolveDuck in Resolve.",
-            DetectionMode.StudioLocal => "Set External scripting using to Local in Resolve Studio. The screen can take over when the API is busy.",
+            DetectionMode.StudioLocal => "Set external scripting to Local in Resolve Studio. Calibrated screen controls can confirm transport when the API stalls.",
+            DetectionMode.StudioLocalDiagnostic => "Set external scripting to Local in Resolve Studio. This diagnostic reads GetCurrentTimecode() on a cached timeline with screen, keyboard, and media control disabled. Keep the same timeline and page open while you compare window modes in Diagnostics.",
             DetectionMode.ScreenIndicator => "Keep the calibrated timeline viewer controls visible on screen.",
             _ => "Uses Studio Local or Workspace scripting and the calibrated timeline controls."
         };
-        AppHint.Text = _settings.Mode == MediaMode.PauseResume
+        CalibrationCard.Visibility = nativeDiagnostic ? Visibility.Collapsed : Visibility.Visible;
+        ResetNativeTimingButton.Visibility = nativeDiagnostic ? Visibility.Visible : Visibility.Collapsed;
+        var otherTests = nativeDiagnostic ? Visibility.Collapsed : Visibility.Visible;
+        TestWorkspaceButton.Visibility = otherTests;
+        TestScreenButton.Visibility = otherTests;
+        ProbeButton.Visibility = otherTests;
+        TestMediaPauseButton.Visibility = otherTests;
+        TestMediaResumeButton.Visibility = otherTests;
+        AppHint.Text = nativeDiagnostic ? "Media control is suspended during native diagnostics." :
+            _settings.Mode == MediaMode.PauseResume
             ? "Select the Windows media apps ResolveDuck may pause."
             : "Select the Windows audio sessions ResolveDuck may turn down.";
         CalibrateReverseButton.IsEnabled = _settings.Calibration is not null && _calibrationStep == 0;
@@ -313,11 +326,13 @@ public partial class MainWindow : Window
         }
 
         var status = _engine.Status;
+        var nativeDiagnostic = _settings.Detection == DetectionMode.StudioLocalDiagnostic;
         ConnectionLabel.Text = status.Connection;
-        ActiveDetector.Text = $"Active · {status.Active}";
+        ActiveDetector.Text = $"Source · {status.Active}";
         ActivityLabel.Text = status.Activity switch
         {
             TimelineActivity.Playing => "Playing",
+            TimelineActivity.Stopped when nativeDiagnostic => "Timecode stationary",
             TimelineActivity.Stopped => "Stopped",
             _ => "Unavailable"
         };
@@ -338,6 +353,7 @@ public partial class MainWindow : Window
         }
 
         Footer.Text = DateTimeOffset.Now < _noticeExpires ? _notice :
+            nativeDiagnostic ? "Read-only native diagnostic" :
             _engine.Suspended ? "Control temporarily suspended" :
             !_settings.Enabled ? "Media control disabled" :
             !string.IsNullOrEmpty(_engine.MediaStatus) ? _engine.MediaStatus :
@@ -435,7 +451,8 @@ public partial class MainWindow : Window
 
     private nint HandleMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
-        if (!_exiting && message == ResolveKeyboard.InputMessage)
+        if (!_exiting && message == ResolveKeyboard.InputMessage &&
+            _settings.Detection != DetectionMode.StudioLocalDiagnostic)
         {
             _keyboard.Observe(lParam);
         }
@@ -611,6 +628,12 @@ public partial class MainWindow : Window
     }
 
     private void TestScreen(object sender, RoutedEventArgs args) => _engine.TestScreen();
+
+    private void ResetNativeTiming(object sender, RoutedEventArgs args)
+    {
+        _engine.ResetStudioTimingComparison();
+        Notify("Native timing reset. Keep the same timeline open while comparing window modes.");
+    }
 
     private void TestMediaPause(object sender, RoutedEventArgs args)
     {

@@ -9,13 +9,16 @@ namespace ResolveDuck.App.Resolve;
 
 internal enum BridgePhase { Disabled, Starting, Listening, Handshake, Ready, Fault }
 
-internal sealed class ScriptBridge(string name, string prefix, string channel, Action<string> log)
+internal sealed class ScriptBridge(string name, string prefix, string channel, Action<string> log,
+    Func<bool>? directDiagnostic = null, Func<StudioWindowSnapshot>? studioWindowState = null)
 {
     internal const string Protocol = "RD2";
     internal static readonly TimeSpan ResponseBudget = TimeSpan.FromMilliseconds(120);
 
-    internal sealed record Reading(BridgeSample Sample, TimeSpan At, TimeSpan Latency, string Raw);
-    internal sealed record Request(TimeSpan Started, string Method, TimeSpan MethodStarted);
+    internal sealed record Reading(BridgeSample Sample, TimeSpan At, TimeSpan Latency, string Raw,
+        bool CachedProbe = false);
+    internal sealed record Request(TimeSpan Started, string Method, TimeSpan MethodStarted, bool DirectTimecode = false);
+    private sealed record Response(Reading Reading, TimeSpan? DirectTimecodeDuration);
     internal sealed record Snapshot(BridgePhase Phase, Reading? Latest = null, Request? Pending = null,
         DateTimeOffset? LastContact = null, int Timeouts = 0, string? Detail = null, string? Timings = null)
     {
@@ -27,9 +30,20 @@ internal sealed class ScriptBridge(string name, string prefix, string channel, A
     private CancellationTokenSource? _sessionLifetime;
     private bool _enabled;
     private Snapshot _snapshot = new(BridgePhase.Disabled);
+    private StudioTimingComparison _studioTiming = new();
 
     internal string Name => name;
     internal Snapshot State => Volatile.Read(ref _snapshot);
+    internal string StudioTimingComparison => Volatile.Read(ref _studioTiming).Describe();
+    internal void ResetTimingComparison() => Volatile.Write(ref _studioTiming, new StudioTimingComparison());
+
+    internal void Restart()
+    {
+        lock (_lifecycle)
+        {
+            _sessionLifetime?.Cancel();
+        }
+    }
 
     internal void Enable(bool enabled)
     {
@@ -136,24 +150,37 @@ internal sealed class ScriptBridge(string name, string prefix, string channel, A
         log($"{name} bridge handshake accepted ({Protocol})");
 
         var context = $"{prefix}/{generation}";
+        var cachedProbe = channel == "studio" && directDiagnostic?.Invoke() == true;
         for (long requestId = 1; !stop.IsCancellationRequested; requestId++)
         {
+            var comparison = Volatile.Read(ref _studioTiming);
+            var window = cachedProbe ? studioWindowState?.Invoke() ?? default : default;
             var started = Clock.Now;
             var sequence = requestId.ToString(CultureInfo.InvariantCulture);
             Publish(state => state with { Pending = new Request(started, "waiting for worker heartbeat", started) });
-            await SendAsync(commands, $"S\t{sequence}\n", stop).ConfigureAwait(false);
-            var response = ReadResponseAsync(reader, context, sequence, started, stop);
+            await SendAsync(commands, $"{(cachedProbe ? 'T' : 'S')}\t{sequence}\n", stop).ConfigureAwait(false);
+            var response = ReadResponseAsync(reader, context, sequence, started, cachedProbe, stop);
             var remaining = ResponseBudget - (Clock.Now - started);
             if (await Task.WhenAny(response, Task.Delay(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, stop))
                 .ConfigureAwait(false) != response && !stop.IsCancellationRequested)
             {
                 var pending = State.Pending;
+                if (pending is { DirectTimecode: true } && window.Known)
+                {
+                    comparison.SoftTimeout(window, studioWindowState?.Invoke() ?? default);
+                }
+
                 Publish(state => state with { Timeouts = state.Timeouts + 1 });
                 log($"{name} API timeout · {pending?.Method} · {(Clock.Now - started).TotalMilliseconds:F0} ms");
             }
 
             // A blocked native call cannot answer again until Resolve returns. Keep the same request pending.
-            var reading = await response.ConfigureAwait(false);
+            var (reading, directTimecodeDuration) = await response.ConfigureAwait(false);
+            if (directTimecodeDuration is { } duration)
+            {
+                comparison.Observe(window, studioWindowState?.Invoke() ?? default, duration, reading.Sample.Point);
+            }
+
             if (reading.Latency >= ResponseBudget)
             {
                 log($"{name} API recovered · {reading.Latency.TotalMilliseconds:F0} ms round trip");
@@ -168,8 +195,8 @@ internal sealed class ScriptBridge(string name, string prefix, string channel, A
         }
     }
 
-    private async Task<Reading> ReadResponseAsync(StreamReader reader, string context, string sequence,
-        TimeSpan started, CancellationToken stop)
+    private async Task<Response> ReadResponseAsync(StreamReader reader, string context, string sequence,
+        TimeSpan started, bool cachedProbe, CancellationToken stop)
     {
         if (await reader.ReadLineAsync(stop).ConfigureAwait(false) != $"PONG\t{sequence}")
         {
@@ -178,6 +205,7 @@ internal sealed class ScriptBridge(string name, string prefix, string channel, A
 
         Publish(state => state with { LastContact = DateTimeOffset.Now });
         List<string> timings = [];
+        TimeSpan? directTimecodeDuration = null;
         var resultPrefix = $"RESULT\t{sequence}\t";
         while (await reader.ReadLineAsync(stop).ConfigureAwait(false) is { } line)
         {
@@ -185,10 +213,10 @@ internal sealed class ScriptBridge(string name, string prefix, string channel, A
             if (line.StartsWith(resultPrefix, StringComparison.Ordinal))
             {
                 var raw = line[resultPrefix.Length..];
-                var reading = new Reading(BridgeProtocol.Read(raw, context), now, now - started, raw);
+                var reading = new Reading(BridgeProtocol.Read(raw, context), now, now - started, raw, cachedProbe);
                 Publish(state => state with { Latest = reading, Pending = null, LastContact = DateTimeOffset.Now,
                     Timings = string.Join(" / ", timings) });
-                return reading;
+                return new Response(reading, timings.Count == 1 ? directTimecodeDuration : null);
             }
 
             var fields = line.Split('\t', 3);
@@ -200,15 +228,22 @@ internal sealed class ScriptBridge(string name, string prefix, string channel, A
             var method = fields[1];
             if (fields[0] == "BEGIN")
             {
-                Publish(state => state with { Pending = new Request(started, method, now) });
+                var directTimecode = cachedProbe && timings.Count == 0 && method == "GetCurrentTimecode";
+                Publish(state => state with { Pending = new Request(started, method, now, directTimecode) });
             }
             else if ((fields[0] is "END" or "ERR") && State.Pending is { } pending && method == pending.Method)
             {
-                var duration = (now - pending.MethodStarted).TotalMilliseconds;
-                timings.Add($"{method} {duration:F1} ms");
+                var duration = now - pending.MethodStarted;
+                if (pending.DirectTimecode)
+                {
+                    directTimecodeDuration = duration;
+                    Publish(state => state with { Pending = pending with { DirectTimecode = false } });
+                }
+
+                timings.Add($"{method} {duration.TotalMilliseconds:F1} ms");
                 if (fields[0] == "ERR")
                 {
-                    log($"{name} API exception · {method} · {duration:F1} ms · {fields.ElementAtOrDefault(2)}");
+                    log($"{name} API exception · {method} · {duration.TotalMilliseconds:F1} ms · {fields.ElementAtOrDefault(2)}");
                 }
             }
             else

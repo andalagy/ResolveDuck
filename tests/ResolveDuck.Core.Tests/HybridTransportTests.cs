@@ -13,6 +13,17 @@ public sealed class HybridTransportTests
             HybridTransport.Decide(TimelineActivity.Playing, false, TimelineActivity.Stopped, false, true));
     }
 
+    [Theory]
+    [InlineData(TimelineActivity.Playing, true, TimelineActivity.Stopped, TimelineActivity.Playing, TransportSource.Timecode)]
+    [InlineData(TimelineActivity.Stopped, true, TimelineActivity.Playing, TimelineActivity.Stopped, TransportSource.Timecode)]
+    [InlineData(TimelineActivity.Playing, false, TimelineActivity.Playing, TimelineActivity.Unavailable, TransportSource.None)]
+    public void NativeOnlyIgnoresEvenConfirmedVisualAndShortcutEvidence(TimelineActivity timecode, bool fresh,
+        TimelineActivity screen, TimelineActivity expected, TransportSource source)
+    {
+        Assert.Equal(new TransportDecision(expected, source),
+            HybridTransport.Decide(timecode, fresh, screen, true, true, allowVisual: false));
+    }
+
     [Fact]
     public void VisualStartAndAutomaticStopWorkThroughAScriptingStall()
     {

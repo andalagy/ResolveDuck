@@ -43,6 +43,8 @@
                         <Ellipse x:Name="ActivityDot" Width="8" Height="8" Fill="{StaticResource Muted}" Margin="0,0,7,0" />
                         <TextBlock x:Name="ActivityLabel" Text="Unavailable" FontWeight="SemiBold" />
                     </StackPanel>
+                    <TextBlock x:Name="ActiveDetector" Foreground="{StaticResource Accent}" FontSize="12"
+                               FontWeight="SemiBold" Margin="0,5,0,0" />
                 </StackPanel>
             </Border>
         </Grid>
@@ -127,17 +129,17 @@
                                   SelectionChanged="SettingsChanged" AutomationProperties.Name="Resolve playback detection method">
                             <ComboBoxItem Content="Hybrid — Automatic (recommended)" />
                             <ComboBoxItem Content="Workspace script · Free and Studio" />
-                            <ComboBoxItem Content="Local scripting · Studio" />
+                            <ComboBoxItem Content="Local scripting + visual fallback · Studio" />
                             <ComboBoxItem Content="Screen transport · no scripting" />
+                            <ComboBoxItem Content="Local scripting only · diagnostic" />
                         </ComboBox>
-                        <TextBlock x:Name="ActiveDetector" Foreground="{StaticResource Accent}" FontSize="12" Margin="0,6,0,0" />
                     </StackPanel>
                     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <StackPanel Margin="0,0,4,0">
                             <TextBlock x:Name="DetectionHelp" Style="{StaticResource Subtle}" Margin="0,0,0,8" />
                             <Button x:Name="InstallScriptButton" Content="Install or update Workspace script" Click="InstallScript"
                                     HorizontalAlignment="Left" Margin="0,0,0,9" />
-                            <Border Style="{StaticResource Card}">
+                            <Border x:Name="CalibrationCard" Style="{StaticResource Card}">
                                 <StackPanel>
                                     <TextBlock Text="Calibrate the timeline viewer’s Play controls for silent playback and API stalls."
                                                Style="{StaticResource Subtle}" Margin="0,0,0,7" />
@@ -208,10 +210,11 @@
                         <WrapPanel Margin="0,0,0,6">
                             <Button x:Name="TestResolveButton" Content="Test Resolve connection" Click="TestResolve" Margin="0,0,6,6" />
                             <Button x:Name="TestWorkspaceButton" Content="Test Workspace script connection" Click="TestWorkspace" Margin="0,0,6,6" />
-                            <Button Content="Test screen detection" Click="TestScreen" Margin="0,0,6,6" />
+                            <Button x:Name="TestScreenButton" Content="Test screen detection" Click="TestScreen" Margin="0,0,6,6" />
                             <Button x:Name="ProbeButton" Content="Probe UI Automation" Click="ProbeAccessibility" Margin="0,0,6,6" />
-                            <Button Content="Test media pause" Click="TestMediaPause" Margin="0,0,6,6" />
-                            <Button Content="Test media resume" Click="TestMediaResume" Margin="0,0,6,6" />
+                            <Button x:Name="TestMediaPauseButton" Content="Test media pause" Click="TestMediaPause" Margin="0,0,6,6" />
+                            <Button x:Name="TestMediaResumeButton" Content="Test media resume" Click="TestMediaResume" Margin="0,0,6,6" />
+                            <Button x:Name="ResetNativeTimingButton" Content="Reset native timing" Click="ResetNativeTiming" Margin="0,0,6,6" />
                             <Button Content="Copy all diagnostic logs" Click="CopyLog" Margin="0,0,6,6" />
                             <Button Content="Open log folder" Click="OpenLog" Margin="0,0,6,6" />
                         </WrapPanel>

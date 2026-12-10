@@ -12,7 +12,8 @@ internal enum DetectionMode
     MenuScript,
     StudioLocal,
     ScreenIndicator,
-    HybridAutomatic
+    HybridAutomatic,
+    StudioLocalDiagnostic
 }
 
 internal sealed record ScreenCalibration(int X, int Y, int Width, int Height, uint Dpi,

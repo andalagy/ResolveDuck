@@ -11,5 +11,6 @@
     <ProjectReference Include="../../src/ResolveDuck.Core/ResolveDuck.Core.csproj" />
     <Using Include="Xunit" />
     <Compile Include="../../src/ResolveDuck.App/Resolve/ScriptBridge.cs" Link="ScriptBridge.cs" />
+    <Compile Include="../../src/ResolveDuck.App/Resolve/StudioTimingComparison.cs" Link="StudioTimingComparison.cs" />
   </ItemGroup>
 </Project>

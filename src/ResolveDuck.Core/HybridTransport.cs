@@ -34,10 +34,10 @@ public static class HybridTransport
     }
 
     public static TransportDecision Decide(TimelineActivity timecode, bool timecodeFresh,
-        TimelineActivity visual, bool shortcutCorroborated, bool reverseCalibrated)
+        TimelineActivity visual, bool shortcutCorroborated, bool reverseCalibrated, bool allowVisual = true)
     {
         // An inactive forward button alone cannot contradict fresh reverse timecode.
-        if (visual != TimelineActivity.Unavailable &&
+        if (allowVisual && visual != TimelineActivity.Unavailable &&
             (visual == TimelineActivity.Playing || reverseCalibrated || !timecodeFresh ||
              timecode != TimelineActivity.Playing))
         {

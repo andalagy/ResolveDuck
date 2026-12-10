@@ -45,6 +45,7 @@ local projectManager
 local previousProject, previousTimeline, rate
 local nextRateRead = 0
 local sampleNumber = 0
+local diagnosticTimeline
 
 -- Report progress before each native call so the host can identify a stalled method.
 -- Measure wall time on the host. Lua os.clock reports CPU time, which is misleading here.
@@ -60,11 +61,11 @@ local function call(method, fn)
     return value
 end
 
-local function read_timeline()
+local function bind_timeline()
     if not resolveApp then
         resolveApp = call("ScriptApp", function() return bmd.scriptapp("Resolve") end)
         if not resolveApp then
-            return "NO_RESOLVE"
+            return nil, "NO_RESOLVE"
         end
     end
 
@@ -72,18 +73,18 @@ local function read_timeline()
     local project = projectManager and call("GetCurrentProject", function() return projectManager:GetCurrentProject() end)
     local timeline = project and call("GetCurrentTimeline", function() return project:GetCurrentTimeline() end)
     if not timeline then
-        return "NO_TIMELINE"
+        return nil, "NO_TIMELINE"
     end
 
     local page = call("GetCurrentPage", function() return resolveApp:GetCurrentPage() end)
     if not pages[page] then
-        return "PAGE"
+        return nil, "PAGE"
     end
 
     local projectId = call("GetProjectId", function() return project:GetUniqueId() end)
     local timelineId = call("GetTimelineId", function() return timeline:GetUniqueId() end)
     if not projectId or not timelineId then
-        return "READ_ERROR"
+        return nil, "READ_ERROR"
     end
 
     sampleNumber = sampleNumber + 1
@@ -96,24 +97,50 @@ local function read_timeline()
         nextRateRead = sampleNumber + 40
     end
 
-    local timecode = call("GetCurrentTimecode", function() return timeline:GetCurrentTimecode() end)
-    if not timecode or timecode == "" or not rate or rate == "" then
+    if not rate or rate == "" then
+        return nil, "READ_ERROR"
+    end
+    return { handle = timeline, context = table.concat({"TC", projectId, timelineId, page, rate}, "\t") }
+end
+
+local function read_timeline(use_cached_timeline)
+    if not use_cached_timeline then
+        diagnosticTimeline = nil
+    end
+
+    local binding = diagnosticTimeline
+    if not binding then
+        local failure
+        binding, failure = bind_timeline()
+        if not binding then
+            return failure
+        end
+    end
+
+    -- Keep the reference and its metadata fixed for the native timing trial.
+    -- Checking the active timeline again would mix API calls into the measurement.
+    diagnosticTimeline = use_cached_timeline and binding or nil
+    local timecode = call("GetCurrentTimecode", function() return binding.handle:GetCurrentTimecode() end)
+    if not timecode or timecode == "" then
         return "READ_ERROR"
     end
 
-    return table.concat({"TC", projectId, timelineId, page, rate, timecode}, "\t")
+    return binding.context .. "\t" .. timecode
 end
 
 local function serve(commands)
     while true do
         local request = commands:read("*l")
-        local sequence = request and request:match("^S\t(%d+)$")
+        local kind, sequence
+        if request then
+            kind, sequence = request:match("^([ST])\t(%d+)$")
+        end
         if not sequence or not samples:write("PONG\t" .. sequence .. "\n") then
             return
         end
-        local ok, line = pcall(read_timeline)
+        local ok, line = pcall(read_timeline, kind == "T")
         if not ok then
-            resolveApp, projectManager = nil, nil
+            resolveApp, projectManager, diagnosticTimeline = nil, nil, nil
             nextRateRead = 0
             line = "READ_ERROR"
         end
@@ -128,7 +155,7 @@ while failures < 18 do
     local commands, replies, failure = connect()
     if commands then
         samples = replies
-        resolveApp, projectManager = resolve, nil
+        resolveApp, projectManager, diagnosticTimeline = resolve, nil, nil
         nextRateRead = 0
         failures = 0
         print("ResolveDuck: " .. channel .. " handshake accepted (" .. protocol .. ").")

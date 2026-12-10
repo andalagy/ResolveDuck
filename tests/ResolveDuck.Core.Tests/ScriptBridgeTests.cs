@@ -93,6 +93,74 @@ public sealed class ScriptBridgeTests
         Assert.Null(await client.ReadAsync());
     }
 
+    [Fact]
+    public async Task StudioDiagnosticMeasuresCachedCallsByWindowState()
+    {
+        var zoomed = 0;
+        StudioWindowSnapshot WindowState() => new(42, Volatile.Read(ref zoomed) == 0
+            ? StudioWindowMode.Windowed : StudioWindowMode.Maximized);
+
+        await using var harness = new Harness("studio", () => true, WindowState);
+        using var client = await harness.ConnectAsync();
+        await client.HandshakeAsync("studio");
+        Assert.Equal("T\t1", await client.ReadAsync());
+        await client.SendAsync($"PONG\t1\nBEGIN\tGetCurrentProject\nEND\tGetCurrentProject\n" +
+            $"BEGIN\tGetCurrentTimecode\nEND\tGetCurrentTimecode\nRESULT\t1\t{Timecode}\n");
+        Assert.Equal("T\t2", await client.ReadAsync());
+        Assert.True(harness.Bridge.State.Latest?.CachedProbe);
+        Assert.Contains("0/0 valid", harness.Bridge.StudioTimingComparison.Split('\n')[0]);
+
+        await client.SendAsync("PONG\t2\nBEGIN\tGetCurrentTimecode\n");
+        await harness.UntilAsync(state => state.Timeouts > 0 && state.Pending is { DirectTimecode: true });
+        // Allow a possible timer crossing while the handshake sample was still being processed.
+        while (!harness.Bridge.StudioTimingComparison.Contains("1 soft timeouts", StringComparison.Ordinal))
+        {
+            await Task.Delay(10, harness.Stop);
+        }
+        await client.SendAsync($"END\tGetCurrentTimecode\nRESULT\t2\t{Timecode}\n");
+        Assert.Equal("T\t3", await client.ReadAsync());
+        Assert.Contains("1/1 valid · 0 changed · 1 soft timeouts", harness.Bridge.StudioTimingComparison);
+
+        // The third request was dispatched before the window was maximized. Its
+        // completed duration belongs to neither stable display-state group.
+        Volatile.Write(ref zoomed, 1);
+        await client.SendAsync($"PONG\t3\nBEGIN\tGetCurrentTimecode\nEND\tGetCurrentTimecode\nRESULT\t3\t{Timecode}\n");
+        Assert.Equal("T\t4", await client.ReadAsync());
+        var advanced = Timecode[..^2] + "01";
+        await client.SendAsync($"PONG\t4\nBEGIN\tGetCurrentTimecode\nEND\tGetCurrentTimecode\nRESULT\t4\t{Timecode}\n");
+        Assert.Equal("T\t5", await client.ReadAsync());
+        await client.SendAsync($"PONG\t5\nBEGIN\tGetCurrentTimecode\nEND\tGetCurrentTimecode\nRESULT\t5\t{advanced}\n");
+        Assert.Equal("T\t6", await client.ReadAsync());
+        Assert.Contains("1/1 valid · 0 changed · 1 soft timeouts", harness.Bridge.StudioTimingComparison);
+        Assert.Contains("2/2 valid · 1 changed · 0 soft timeouts", harness.Bridge.StudioTimingComparison);
+
+        harness.Bridge.ResetTimingComparison();
+        Assert.DoesNotContain("1/1 valid", harness.Bridge.StudioTimingComparison);
+        Assert.DoesNotContain("2/2 valid", harness.Bridge.StudioTimingComparison);
+    }
+
+    [Fact]
+    public async Task StudioRestartSwitchesFromRegularSamplesToCachedRequests()
+    {
+        var diagnostic = 0;
+        await using var harness = new Harness("studio", () => Volatile.Read(ref diagnostic) == 1);
+        using (var regular = await harness.ConnectAsync())
+        {
+            await regular.HandshakeAsync("studio");
+            Assert.Equal("S\t1", await regular.ReadAsync());
+            await regular.SendAsync($"PONG\t1\nRESULT\t1\t{Timecode}\n");
+            Assert.Equal("S\t2", await regular.ReadAsync());
+            Assert.False(harness.Bridge.State.Latest?.CachedProbe);
+            Volatile.Write(ref diagnostic, 1);
+            harness.Bridge.Restart();
+            Assert.Null(await regular.ReadAsync());
+        }
+
+        using var cached = await harness.ConnectAsync();
+        await cached.HandshakeAsync("studio");
+        Assert.Equal("T\t1", await cached.ReadAsync());
+    }
+
     [WindowsFact]
     public async Task WindowsCrtFopenModesUsedByLuaCanHandshakeAndSample()
     {
@@ -192,9 +260,10 @@ public sealed class ScriptBridgeTests
         internal ScriptBridge Bridge { get; }
         internal CancellationToken Stop => _stop.Token;
 
-        internal Harness()
+        internal Harness(string channel = "menu", Func<bool>? diagnostic = null, Func<StudioWindowSnapshot>? windowState = null)
         {
-            Bridge = new ScriptBridge("Workspace", Prefix, "menu", Messages.Enqueue);
+            Bridge = new ScriptBridge(channel == "studio" ? "Studio" : "Workspace", Prefix, channel, Messages.Enqueue,
+                diagnostic, windowState);
             Bridge.Enable(true);
             _server = Bridge.RunAsync(Stop);
         }
@@ -235,9 +304,9 @@ public sealed class ScriptBridgeTests
             _reader = new StreamReader(_commands);
         }
 
-        internal async Task HandshakeAsync()
+        internal async Task HandshakeAsync(string channel = "menu")
         {
-            await SendAsync("HELLO\tRD2\tmenu\n");
+            await SendAsync($"HELLO\tRD2\t{channel}\n");
             Assert.Equal("READY\tRD2", await ReadAsync());
         }
 

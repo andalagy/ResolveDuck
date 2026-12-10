@@ -63,7 +63,9 @@ internal sealed class ResolveEngine
         _menuPrefix = $"ResolveDuck-{files.UserKey}-menu";
         var studioPrefix = $"ResolveDuck-{files.UserKey}-studio";
         _menu = new ScriptBridge("Workspace", _menuPrefix, "menu", files.Log);
-        _studio = new ScriptBridge("Studio", studioPrefix, "studio", files.Log);
+        var windowProbe = new StudioWindowStateProbe();
+        _studio = new ScriptBridge("Studio", studioPrefix, "studio", files.Log,
+            directDiagnostic: () => IsNativeDiagnostic(Config.Options.Detection), studioWindowState: windowProbe.Read);
         var fuScript = new StudioScript(studioPrefix, UseStudioWorker,
             () => _studio.State.Phase == BridgePhase.Listening,
             () => _studio.State.Phase == BridgePhase.Ready, files.Log);
@@ -84,9 +86,18 @@ internal sealed class ResolveEngine
 
     internal void Apply(Settings settings)
     {
+        var wasDiagnostic = IsNativeDiagnostic(Config.Options.Detection);
+        var diagnostic = IsNativeDiagnostic(settings.Detection);
         Volatile.Write(ref _configuration, Configuration.From(settings));
         EnableEndpoints(settings.Detection);
-        if (!settings.Enabled)
+        if (wasDiagnostic != diagnostic)
+        {
+            Volatile.Write(ref _hint, null);
+            _studio.ResetTimingComparison();
+            _studio.Restart();
+        }
+
+        if (!settings.Enabled || diagnostic)
         {
             _media.CancelTest();
         }
@@ -95,17 +106,36 @@ internal sealed class ResolveEngine
     private void EnableEndpoints(DetectionMode mode)
     {
         _menu.Enable(mode is DetectionMode.MenuScript or DetectionMode.HybridAutomatic);
-        _studio.Enable(mode is DetectionMode.StudioLocal or DetectionMode.HybridAutomatic);
+        _studio.Enable(mode is DetectionMode.StudioLocal or DetectionMode.StudioLocalDiagnostic or DetectionMode.HybridAutomatic);
     }
 
     private bool PreferWorkspace(ScriptBridge.Snapshot workspace) =>
         workspace.Phase == BridgePhase.Ready && workspace.Latest?.Raw != "NO_RESOLVE";
 
-    private bool UseStudioWorker() => Config.Options.Detection == DetectionMode.StudioLocal ||
+    private static bool IsNativeDiagnostic(DetectionMode mode) => mode == DetectionMode.StudioLocalDiagnostic;
+
+    private bool UseStudioWorker() => Config.Options.Detection is DetectionMode.StudioLocal or DetectionMode.StudioLocalDiagnostic ||
         (Config.Options.Detection == DetectionMode.HybridAutomatic && !PreferWorkspace(_menu.State));
 
-    internal void ObserveShortcut(TransportKey key, nint window) =>
-        Volatile.Write(ref _hint, new TransportHint(key, window, Clock.Now));
+    internal void ObserveShortcut(TransportKey key, nint window)
+    {
+        if (!IsNativeDiagnostic(Config.Options.Detection))
+        {
+            Volatile.Write(ref _hint, new TransportHint(key, window, Clock.Now));
+        }
+    }
+
+    internal void ResetStudioTimingComparison()
+    {
+        if (!IsNativeDiagnostic(Config.Options.Detection))
+        {
+            return;
+        }
+
+        _studio.ResetTimingComparison();
+        _studio.Restart();
+        _files.Log("Native timing comparison reset · rebinding the Resolve timeline");
+    }
 
     internal void InstallMenuScript()
     {
@@ -133,7 +163,7 @@ internal sealed class ResolveEngine
         var bridge = workspace ? _menu : _studio;
         var mode = Config.Options.Detection;
         if (workspace ? mode is not (DetectionMode.MenuScript or DetectionMode.HybridAutomatic) :
-            mode is not (DetectionMode.StudioLocal or DetectionMode.HybridAutomatic))
+            mode is not (DetectionMode.StudioLocal or DetectionMode.StudioLocalDiagnostic or DetectionMode.HybridAutomatic))
         {
             _files.Log($"{bridge.Name} test · select its detection mode and try again");
             return;
@@ -149,7 +179,8 @@ internal sealed class ResolveEngine
         do
         {
             var current = bridge.State;
-            if (current.Phase == BridgePhase.Ready && current.Latest is { } reading && reading.At >= started)
+            if (current.Phase == BridgePhase.Ready && current.Latest is { } reading && reading.At >= started &&
+                reading.CachedProbe == IsNativeDiagnostic(mode))
             {
                 _files.Log($"{bridge.Name} test · {reading.Sample.Status} · {reading.Latency.TotalMilliseconds:F1} ms");
                 return;
@@ -160,12 +191,26 @@ internal sealed class ResolveEngine
         _files.Log($"{bridge.Name} test · no fresh sample · {DescribeBridge(bridge.Name, bridge.State, Clock.Now)}");
     }
 
-    internal void TestScreen() =>
+    internal void TestScreen()
+    {
+        if (IsNativeDiagnostic(Config.Options.Detection))
+        {
+            _files.Log("Screen test unavailable in native-only diagnostics");
+            return;
+        }
+
         _files.Log($"Screen test · {DescribeScreen(Volatile.Read(ref _visual)?.Reading ?? ScreenReading.Unknown("Waiting for capture"))}");
+    }
 
     internal void TestMediaPause()
     {
         var configuration = Config;
+        if (IsNativeDiagnostic(configuration.Options.Detection))
+        {
+            _files.Log("Media test unavailable in native-only diagnostics");
+            return;
+        }
+
         if (!configuration.Options.Enabled || Suspended || Volatile.Read(ref _calibrating))
         {
             _files.Log("Media test · enable control and finish calibration before testing");
@@ -174,7 +219,13 @@ internal sealed class ResolveEngine
 
         _media.TestPause(configuration.SelectedApps);
     }
-    internal void TestMediaResume() => _media.TestResume();
+    internal void TestMediaResume()
+    {
+        if (!IsNativeDiagnostic(Config.Options.Detection))
+        {
+            _media.TestResume();
+        }
+    }
 
     internal async Task StopAsync()
     {
@@ -203,6 +254,17 @@ internal sealed class ResolveEngine
             {
                 var now = Clock.Now;
                 var options = Config.Options;
+                if (IsNativeDiagnostic(options.Detection))
+                {
+                    if (Volatile.Read(ref _visual) is not null)
+                    {
+                        Volatile.Write(ref _visual, null);
+                        screen.Reset();
+                    }
+
+                    continue;
+                }
+
                 var calibration = new VisualCalibration(options.Calibration, options.ReverseCalibration);
                 if (calibration != previous)
                 {
@@ -247,6 +309,7 @@ internal sealed class ResolveEngine
         var lastEvidence = TimeSpan.Zero;
         string? lastConnection = null;
         Configuration? previousConfig = null;
+        DetectionMode? previousMode = null;
         long previousEngagement = 0;
         var nextDiagnostics = TimeSpan.Zero;
         var signals = "";
@@ -258,20 +321,30 @@ internal sealed class ResolveEngine
                 var config = Config;
                 var options = config.Options;
                 var now = Clock.Now;
+                var diagnostic = IsNativeDiagnostic(options.Detection);
+                if (previousMode != options.Detection)
+                {
+                    timecode = detector.Observe(null, now);
+                    lastReading = null;
+                    previousMode = options.Detection;
+                    nextDiagnostics = TimeSpan.Zero;
+                }
+
                 var suspended = Suspended || Volatile.Read(ref _calibrating);
                 var workspace = _menu.State;
                 var studio = _studio.State;
                 var source = options.Detection switch
                 {
                     DetectionMode.MenuScript => _menu,
-                    DetectionMode.StudioLocal => _studio,
+                    DetectionMode.StudioLocal or DetectionMode.StudioLocalDiagnostic => _studio,
                     DetectionMode.HybridAutomatic => PreferWorkspace(workspace) ? _menu : _studio,
                     _ => null
                 };
                 var api = source == _menu ? workspace : source == _studio ? studio : null;
                 var reading = api?.Latest;
                 var fresh = api?.Phase == BridgePhase.Ready && !api.Busy(now) &&
-                    reading?.Sample.Point is not null && now - reading.At <= TimeSpan.FromMilliseconds(165);
+                    reading?.Sample.Point is not null && reading.CachedProbe == diagnostic &&
+                    now - reading.At <= TimeSpan.FromMilliseconds(165);
                 if (!fresh)
                 {
                     if (lastReading is not null)
@@ -287,18 +360,22 @@ internal sealed class ResolveEngine
                 }
 
                 var capture = Volatile.Read(ref _visual);
-                var screen = capture is not null &&
+                var screen = diagnostic ? ScreenReading.Unknown("Disabled in native-only diagnostics") :
+                    capture is not null &&
                     capture.Calibration == new VisualCalibration(options.Calibration, options.ReverseCalibration) &&
                     now - capture.At <= TimeSpan.FromMilliseconds(120)
                     ? capture.Reading : ScreenReading.Unknown("Waiting for independent screen sample");
                 var decision = HybridTransport.Decide(timecode, fresh, screen.Activity,
-                    screen.ShortcutConfirmed, screen.DualCalibration);
+                    screen.ShortcutConfirmed, screen.DualCalibration, allowVisual: !diagnostic);
+                var usingScreen = decision.Source is TransportSource.Visual or TransportSource.VisualWithShortcut;
+                var fallback = usingScreen && source is not null;
+                var visualLabel = fallback ? "Screen fallback" : "Screen transport";
                 var connection = ConnectionText(source, api, screen, fresh, now);
                 var active = decision.Source switch
                 {
-                    TransportSource.Visual => "Screen transport",
-                    TransportSource.VisualWithShortcut => "Screen + shortcut",
-                    TransportSource.Timecode => $"{source?.Name} timecode",
+                    TransportSource.Visual => visualLabel,
+                    TransportSource.VisualWithShortcut => $"{visualLabel} + shortcut",
+                    TransportSource.Timecode => diagnostic ? "Native API · cached timecode" : $"{source?.Name} API · timecode",
                     _ => "No confirmed transport"
                 };
 
@@ -312,16 +389,17 @@ internal sealed class ResolveEngine
 
                 if (now >= nextDiagnostics)
                 {
-                    var fallback = source is not null && !fresh && decision.Source is TransportSource.Visual or TransportSource.VisualWithShortcut;
-                    var input = Volatile.Read(ref _hint);
+                    var input = diagnostic ? null : Volatile.Read(ref _hint);
                     var key = input is not null && now - input.At <= TimeSpan.FromMilliseconds(275) ? input.Key.ToString() : "—";
-                    signals = $"Selected: {DetectionName(options.Detection)}   |   Active: {active}   |   Fallback: {(fallback ? "screen active" : "—")}" +
-                        $"\n{DescribeBridge("Studio", studio, now)}\n{DescribeBridge("Workspace", workspace, now)}" +
-                        $"\n{DescribeScreen(screen)}   |   Key: {key}";
+                    signals = $"Selected: {DetectionName(options.Detection)}   |   Active: {active}" +
+                        $"\n{DescribeBridge("Studio", studio, now)}";
+                    signals += diagnostic
+                        ? $"\n{_studio.StudioTimingComparison}\nScreen, keyboard inference and media control disabled"
+                        : $"\n{DescribeBridge("Workspace", workspace, now)}\n{DescribeScreen(screen)}   |   Key: {key}";
                     nextDiagnostics = now + TimeSpan.FromMilliseconds(200);
                 }
 
-                var enabled = options.Enabled && !suspended;
+                var enabled = options.Enabled && !suspended && !diagnostic;
                 if (decision.Activity != TimelineActivity.Unavailable)
                 {
                     lastEvidence = now;
@@ -407,7 +485,8 @@ internal sealed class ResolveEngine
     {
         DetectionMode.HybridAutomatic => "Hybrid — Automatic",
         DetectionMode.MenuScript => "Workspace script",
-        DetectionMode.StudioLocal => "Local scripting",
+        DetectionMode.StudioLocal => "Local scripting + visual fallback",
+        DetectionMode.StudioLocalDiagnostic => "Local scripting only · diagnostic",
         _ => "Screen transport"
     };
 
