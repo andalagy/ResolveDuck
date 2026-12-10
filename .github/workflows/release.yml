@@ -1,10 +1,14 @@
 name: Publish Windows release
 
 on:
+  workflow_run:
+    workflows: [Test and build Windows executables]
+    branches: [main]
+    types: [completed]
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing draft release tag
+        description: Version to publish from the successful build
         required: true
         type: string
       build_run:
@@ -14,35 +18,113 @@ on:
 
 permissions:
   actions: read
-  contents: write
+  contents: read
 
 jobs:
-  publish:
+  resolve-build:
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      sha: ${{ steps.version.outputs.sha }}
+      build_run: ${{ steps.version.outputs.build_run }}
+    steps:
+      - name: Verify build provenance and read its version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_RUN: ${{ github.event.workflow_run.id || inputs.build_run }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]]
+          sha=$(gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN" | jq -er --arg repo "$GH_REPO" '
+            select(.conclusion == "success" and .event == "push" and .head_branch == "main"
+              and .head_repository.full_name == $repo and .path == ".github/workflows/build.yml")
+            | .head_sha | select(test("^[0-9a-f]{40}$"))
+          ')
+          version=$(gh api "repos/$GH_REPO/contents/src/ResolveDuck.App/ResolveDuck.App.csproj?ref=$sha" \
+            --jq .content | base64 --decode | python3 -c '
+          import sys
+          import xml.etree.ElementTree as ET
+          versions = ET.parse(sys.stdin).findall("./PropertyGroup/Version")
+          if len(versions) != 1 or versions[0].text is None:
+              sys.exit("Expected one Version in ResolveDuck.App.csproj")
+          print(versions[0].text.strip())
+          ')
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          tag="v$version"
+          if [[ -n "$REQUESTED_TAG" && "$REQUESTED_TAG" != "$tag" ]]; then
+            echo "The requested tag $REQUESTED_TAG does not match the build version $tag." >&2
+            exit 1
+          fi
+          printf 'tag=%s\nsha=%s\nbuild_run=%s\n' "$tag" "$sha" "$BUILD_RUN" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: resolve-build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: resolveduck-release-${{ needs.resolve-build.outputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG: ${{ inputs.tag }}
-      BUILD_RUN: ${{ inputs.build_run }}
+      TAG: ${{ needs.resolve-build.outputs.tag }}
+      BUILD_SHA: ${{ needs.resolve-build.outputs.sha }}
     steps:
-      - name: Verify draft and build provenance
+      - name: Check release and tag
+        id: release
         run: |
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$BUILD_RUN" =~ ^[0-9]+$ ]]
-          draft=$(gh release view "$TAG" --json isDraft,targetCommitish)
-          jq -e '.isDraft' <<< "$draft"
-          run=$(gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN")
-          jq -e --arg sha "$(jq -r .targetCommitish <<< "$draft")" '
-            .conclusion == "success" and .event == "push" and .head_branch == "main"
-            and .path == ".github/workflows/build.yml" and .head_sha == $sha
-          ' <<< "$run"
+          set -euo pipefail
+          existing=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            | jq -c --arg tag "$TAG" '.[] | select(.tag_name == $tag)')
+          if [[ -n "$existing" ]] && jq -e '.draft == false' <<< "$existing" >/dev/null; then
+            echo "$TAG is already published."
+            exit 0
+          fi
+
+          ref=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" \
+            | jq -c --arg ref "refs/tags/$TAG" '.[] | select(.ref == $ref) | .object')
+          if [[ -n "$ref" ]]; then
+            if [[ "$(jq -r .type <<< "$ref")" == tag ]]; then
+              tag_sha=$(jq -er .sha <<< "$ref")
+              ref=$(gh api "repos/$GH_REPO/git/tags/$tag_sha" --jq '.object')
+            fi
+            jq -e --arg sha "$BUILD_SHA" '.type == "commit" and .sha == $sha' <<< "$ref" >/dev/null || {
+              echo "$TAG points to a different commit than the verified build." >&2
+              exit 1
+            }
+          fi
+
+          if [[ -n "$existing" ]]; then
+            jq -e --arg sha "$BUILD_SHA" '.draft and .target_commitish == $sha' <<< "$existing" >/dev/null || {
+              echo "The existing $TAG draft targets a different commit." >&2
+              exit 1
+            }
+          fi
+          printf 'publish=true\n' >> "$GITHUB_OUTPUT"
+
       - uses: actions/download-artifact@v4
+        if: steps.release.outputs.publish == 'true'
         with:
           pattern: ResolveDuck-win-*
           path: builds
-          run-id: ${{ inputs.build_run }}
+          run-id: ${{ needs.resolve-build.outputs.build_run }}
           github-token: ${{ github.token }}
+
       - name: Package and verify both builds
+        if: steps.release.outputs.publish == 'true'
         run: |
+          set -euo pipefail
           mkdir release
           for runtime in win-x64 win-arm64; do
             archive="$PWD/release/ResolveDuck-$TAG-$runtime.zip"
@@ -52,7 +134,21 @@ jobs:
             unzip -tq "$archive"
           done
           (cd release && sha256sum ./*.zip > SHA256SUMS.txt)
+
       - name: Upload assets and publish
+        if: steps.release.outputs.publish == 'true'
         run: |
-          gh release upload "$TAG" release/*.zip release/SHA256SUMS.txt
+          set -euo pipefail
+          if ! gh release view "$TAG" --json isDraft >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$BUILD_SHA" --draft --title "ResolveDuck $TAG" \
+              --generate-notes --notes 'Extract the ZIP for your Windows architecture and run **ResolveDuck.exe**. See the README for setup and troubleshooting.'
+          fi
+
+          draft=$(gh release view "$TAG" --json isDraft,targetCommitish)
+          jq -e --arg sha "$BUILD_SHA" '.isDraft and .targetCommitish == $sha' <<< "$draft" >/dev/null
+          gh release upload "$TAG" --clobber release/*.zip release/SHA256SUMS.txt
+          gh release view "$TAG" --json assets | jq -e --arg tag "$TAG" '
+            [.assets[] | select(.state == "uploaded" and .size > 0) | .name] as $names
+            | (["ResolveDuck-\($tag)-win-x64.zip", "ResolveDuck-\($tag)-win-arm64.zip", "SHA256SUMS.txt"] - $names) == []
+          ' >/dev/null
           gh release edit "$TAG" --draft=false

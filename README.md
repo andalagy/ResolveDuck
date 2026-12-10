@@ -57,6 +57,10 @@ In **Diagnostics**, use the two connection tests to verify a fresh scripting res
 
 Diagnostics live in `%LOCALAPPDATA%\ResolveDuck\ResolveDuck.log`. Logs record connection and control events, timecode, and scripting exception messages. Review the log before sharing it. ResolveDuck stores preferences and the optional small calibration samples locally in the same folder. To uninstall, disable **Start with Windows**, exit from the tray, and delete the executable. You can remove `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Scripts\Utility\ResolveDuck.lua` and `%LOCALAPPDATA%\ResolveDuck` to remove the script and its local data.
 
+## Releases
+
+GitHub Actions publishes each unpublished app version after the Windows builds and Lua bridge tests pass on main. The app project’s version determines the tag. The release includes the x64 and ARM64 ZIPs and SHA-256 checksums. The Publish Windows release workflow also accepts a version tag and a successful main build run for retries.
+
 ## Build and test
 
 Install the .NET SDK version pinned in [global.json](global.json). The build restores locked NuGet dependencies, runs the engine test suite, and publishes a self-contained single-file Windows executable with license notices and a SHA-256 checksum. Resolve and Lua are unnecessary for building the executable.
