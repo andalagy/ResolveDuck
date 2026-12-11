@@ -37,3 +37,14 @@ Record the Windows build, Resolve edition and version, detection method, timelin
 3. Restore Resolve to a regular window. Leave it focused, play a section at normal speed for a consistent interval such as 10 seconds, then stop. Repeat the same sequence while maximized without resetting the counters between the two states.
 4. Compare the windowed and maximized GetCurrentTimecode rows in Diagnostics. Report call times, timeouts, timecode changes, and whether Playing appeared during each interval. A stationary timecode is evidence about the returned frames only. If a blocked call later completes after playback stops, it can appear as both a timeout and a slow response.
 5. If you switch timeline or page, reset native timing to bind it again. Include both comparisons when sharing **Copy all diagnostic logs**. If the native probe behaves the same in both states and the regular mode changes source, compare the screen calibration dimensions and active detector.
+
+## Correlate the native API stall
+
+Use **Hybrid — Automatic** with the working visual calibration, or **Local scripting + visual fallback** on Studio. Play and stop the same section using Space, J, K, and L, leaving time for the native response between trials. Include an automatic stop without a key press. In Diagnostics, choose **Copy all diagnostic logs** soon after reproducing a stall. Match the request ID across the API start, timeout, completion, and returned timecode events. Compare the UTC key and visual events and frame deltas around the same interval. These are host observations that include local pipe and scheduling latency. The timeout durations reported for cached calls cannot establish whether the stall began during playback or stopping without this aligned trace.
+
+## Verify audio transitions
+
+1. Play an opted-in media app and note its volume in Windows Volume Mixer. In **Settings → Audio Transitions**, select a visible duration and curve. Use **Test fade-out**, then **Test fade-in**. Confirm the session returns to its starting level.
+2. With **Pause & resume**, play a silent Resolve timeline. Check for a fade to zero, confirmed Pause, accepted Resume at zero, and restoration to the starting level. Repeat with another selected app already manually paused. Its playback must remain paused.
+3. Try a stop before the fade-out completes, then a start during fade-in. Check continuity from the current level and the command sequence. Repeat in **Volume ducking** and verify the ducking ceiling.
+4. Repeat while changing the app’s volume manually, deselecting an app, closing Resolve, or exiting ResolveDuck during a fade. Try reconnecting headphones and restarting a media app. Check that any replacement session keeps its own original level. Include Windows Mixer values and the copied diagnostics if restoration fails.

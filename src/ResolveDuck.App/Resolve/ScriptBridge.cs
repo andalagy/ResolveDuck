@@ -10,7 +10,8 @@ namespace ResolveDuck.App.Resolve;
 internal enum BridgePhase { Disabled, Starting, Listening, Handshake, Ready, Fault }
 
 internal sealed class ScriptBridge(string name, string prefix, string channel, Action<string> log,
-    Func<bool>? directDiagnostic = null, Func<StudioWindowSnapshot>? studioWindowState = null)
+    Func<bool>? directDiagnostic = null, Func<StudioWindowSnapshot>? studioWindowState = null,
+    ResolvePlaybackTrace? trace = null)
 {
     internal const string Protocol = "RD2";
     internal static readonly TimeSpan ResponseBudget = TimeSpan.FromMilliseconds(120);
@@ -151,31 +152,38 @@ internal sealed class ScriptBridge(string name, string prefix, string channel, A
 
         var context = $"{prefix}/{generation}";
         var cachedProbe = channel == "studio" && directDiagnostic?.Invoke() == true;
+        TimelinePoint? previous = null;
         for (long requestId = 1; !stop.IsCancellationRequested; requestId++)
         {
             var comparison = Volatile.Read(ref _studioTiming);
             var window = cachedProbe ? studioWindowState?.Invoke() ?? default : default;
             var started = Clock.Now;
             var sequence = requestId.ToString(CultureInfo.InvariantCulture);
+            var traceId = trace is null ? "" : $"{name}/{generation}/{sequence}";
+            TimeSpan? observedBlock = null;
             Publish(state => state with { Pending = new Request(started, "waiting for worker heartbeat", started) });
             await SendAsync(commands, $"{(cachedProbe ? 'T' : 'S')}\t{sequence}\n", stop).ConfigureAwait(false);
-            var response = ReadResponseAsync(reader, context, sequence, started, cachedProbe, stop);
+            var response = ReadResponseAsync(reader, context, sequence, started, cachedProbe, traceId, stop);
             var remaining = ResponseBudget - (Clock.Now - started);
             if (await Task.WhenAny(response, Task.Delay(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, stop))
-                .ConfigureAwait(false) != response && !stop.IsCancellationRequested)
+                .ConfigureAwait(false) != response && !stop.IsCancellationRequested && State.Pending is { } pending)
             {
-                var pending = State.Pending;
-                if (pending is { DirectTimecode: true } && window.Known)
+                var at = Clock.Now;
+                observedBlock = pending.MethodStarted;
+                if (pending.DirectTimecode && window.Known)
                 {
                     comparison.SoftTimeout(window, studioWindowState?.Invoke() ?? default);
                 }
 
                 Publish(state => state with { Timeouts = state.Timeouts + 1 });
-                log($"{name} API timeout · {pending?.Method} · {(Clock.Now - started).TotalMilliseconds:F0} ms");
+                var message = $"{name} API timeout · {pending.Method} · {(at - started).TotalMilliseconds:F0} ms";
+                log(message + trace?.RecordDelay(traceId, message, observedBlock.Value, at));
             }
 
             // A blocked native call cannot answer again until Resolve returns. Keep the same request pending.
             var (reading, directTimecodeDuration) = await response.ConfigureAwait(false);
+            trace?.RecordSample(traceId, reading.At, reading.Raw, reading.Sample, previous);
+            previous = reading.Sample.Point;
             if (directTimecodeDuration is { } duration)
             {
                 comparison.Observe(window, studioWindowState?.Invoke() ?? default, duration, reading.Sample.Point);
@@ -183,7 +191,8 @@ internal sealed class ScriptBridge(string name, string prefix, string channel, A
 
             if (reading.Latency >= ResponseBudget)
             {
-                log($"{name} API recovered · {reading.Latency.TotalMilliseconds:F0} ms round trip");
+                var message = $"{name} API recovered · {reading.Latency.TotalMilliseconds:F0} ms round trip";
+                log(message + trace?.RecordDelay(traceId, message, observedBlock ?? started, reading.At));
             }
 
             var interval = TimeSpan.FromMilliseconds(reading.Sample.Point is null ? 200 : 20);
@@ -196,7 +205,7 @@ internal sealed class ScriptBridge(string name, string prefix, string channel, A
     }
 
     private async Task<Response> ReadResponseAsync(StreamReader reader, string context, string sequence,
-        TimeSpan started, bool cachedProbe, CancellationToken stop)
+        TimeSpan started, bool cachedProbe, string traceId, CancellationToken stop)
     {
         if (await reader.ReadLineAsync(stop).ConfigureAwait(false) != $"PONG\t{sequence}")
         {
@@ -228,12 +237,14 @@ internal sealed class ScriptBridge(string name, string prefix, string channel, A
             var method = fields[1];
             if (fields[0] == "BEGIN")
             {
+                trace?.RecordCall(traceId, method, "BEGIN", now);
                 var directTimecode = cachedProbe && timings.Count == 0 && method == "GetCurrentTimecode";
                 Publish(state => state with { Pending = new Request(started, method, now, directTimecode) });
             }
             else if ((fields[0] is "END" or "ERR") && State.Pending is { } pending && method == pending.Method)
             {
                 var duration = now - pending.MethodStarted;
+                trace?.RecordCall(traceId, method, fields[0], now, duration);
                 if (pending.DirectTimecode)
                 {
                     directTimecodeDuration = duration;

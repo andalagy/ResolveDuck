@@ -161,6 +161,46 @@ public sealed class ScriptBridgeTests
         Assert.Equal("T\t1", await cached.ReadAsync());
     }
 
+    [Fact]
+    public async Task PlaybackTraceCorrelatesNativeTimeoutWithInputsAndVisualTransitions()
+    {
+        var trace = new ResolvePlaybackTrace();
+        trace.RecordVisual(TimelineActivity.Playing, Clock.Now);
+        trace.RecordKeyboard(TransportKey.J, Clock.Now);
+        trace.RecordVisual(TimelineActivity.Playing, Clock.Now);
+
+        await using var harness = new Harness("studio", () => true, trace: trace);
+        using var client = await harness.ConnectAsync();
+        await client.HandshakeAsync("studio");
+        Assert.Equal("T\t1", await client.ReadAsync());
+        await client.SendAsync($"PONG\t1\nBEGIN\tGetCurrentTimecode\nEND\tGetCurrentTimecode\nRESULT\t1\t{Timecode}\n");
+        Assert.Equal("T\t2", await client.ReadAsync());
+        await client.SendAsync("PONG\t2\nBEGIN\tGetCurrentTimecode\n");
+        await harness.UntilAsync(state => state.Pending is { Method: "GetCurrentTimecode" });
+        trace.RecordKeyboard(TransportKey.K, Clock.Now);
+        trace.RecordVisual(TimelineActivity.Stopped, Clock.Now);
+        await harness.UntilAsync(state => state.Timeouts > 0);
+
+        var advanced = Timecode[..^2] + "02";
+        await client.SendAsync($"END\tGetCurrentTimecode\nRESULT\t2\t{advanced}\n");
+        Assert.Equal("T\t3", await client.ReadAsync());
+        await client.SendAsync("PONG\t3\nBEGIN\tGetCurrentTimecode\nERR\tGetCurrentTimecode\tfixture error\nRESULT\t3\tREAD_ERROR\n");
+        Assert.Equal("T\t4", await client.ReadAsync());
+
+        var report = trace.DescribeRecent();
+        Assert.Contains("GetCurrentTimecode BEGIN", report);
+        Assert.Contains("GetCurrentTimecode END", report);
+        Assert.Contains("GetCurrentTimecode ERR", report);
+        Assert.Contains("timecode 01:00:00:02 · delta +2 frames", report);
+        Assert.Contains("timecode — · delta — frames · Resolve could not read the timeline", report);
+        Assert.Contains("visual at start Visual Playing", report);
+        Assert.Contains("visual at observation Visual Stopped", report);
+        Assert.Contains("key at start Key J", report);
+        Assert.Contains("changes during interval Key K", report);
+        Assert.Contains("Studio API recovered", report);
+        Assert.Equal(1, report.Split('\n').Count(line => line.EndsWith("] Visual Playing", StringComparison.Ordinal)));
+    }
+
     [WindowsFact]
     public async Task WindowsCrtFopenModesUsedByLuaCanHandshakeAndSample()
     {
@@ -260,10 +300,11 @@ public sealed class ScriptBridgeTests
         internal ScriptBridge Bridge { get; }
         internal CancellationToken Stop => _stop.Token;
 
-        internal Harness(string channel = "menu", Func<bool>? diagnostic = null, Func<StudioWindowSnapshot>? windowState = null)
+        internal Harness(string channel = "menu", Func<bool>? diagnostic = null, Func<StudioWindowSnapshot>? windowState = null,
+            ResolvePlaybackTrace? trace = null)
         {
             Bridge = new ScriptBridge(channel == "studio" ? "Studio" : "Workspace", Prefix, channel, Messages.Enqueue,
-                diagnostic, windowState);
+                diagnostic, windowState, trace);
             Bridge.Enable(true);
             _server = Bridge.RunAsync(Stop);
         }

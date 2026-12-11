@@ -21,6 +21,9 @@ internal sealed record ScreenCalibration(int X, int Y, int Width, int Height, ui
 
 internal sealed record Settings
 {
+    internal const int DefaultPauseDelay = 0;
+    internal const int DefaultResumeDelay = 160;
+
     public bool Enabled { get; init; } = true;
     public bool StartWithWindows { get; init; }
     public bool MinimizeToTray { get; init; } = true;
@@ -28,8 +31,9 @@ internal sealed record Settings
     public DetectionMode Detection { get; init; } = DetectionMode.HybridAutomatic;
     public MediaMode Mode { get; init; }
     public int DuckVolume { get; init; } = 18;
-    public int PauseDelay { get; init; }
-    public int ResumeDelay { get; init; } = 160;
+    public int PauseDelay { get; init; } = DefaultPauseDelay;
+    public int ResumeDelay { get; init; } = DefaultResumeDelay;
+    public FadeSettings Transition { get; init; } = FadeSettings.Default;
     public string[] SelectedApps { get; init; } = [];
     public ScreenCalibration? Calibration { get; init; }
     public ScreenCalibration? ReverseCalibration { get; init; }
@@ -61,6 +65,7 @@ internal sealed class LocalFiles
             if (File.Exists(SettingsPath) &&
                 JsonSerializer.Deserialize<Settings>(File.ReadAllText(SettingsPath)) is { } stored)
             {
+                var transition = stored.Transition ?? FadeSettings.Default;
                 return stored with
                 {
                     Mode = Enum.IsDefined(stored.Mode) ? stored.Mode : MediaMode.PauseResume,
@@ -68,6 +73,12 @@ internal sealed class LocalFiles
                     DuckVolume = Math.Clamp(stored.DuckVolume, 0, 100),
                     PauseDelay = Math.Clamp(stored.PauseDelay, 0, 2_000),
                     ResumeDelay = Math.Clamp(stored.ResumeDelay, 0, 2_000),
+                    Transition = transition with
+                    {
+                        FadeOutMilliseconds = Math.Clamp(transition.FadeOutMilliseconds, 0, 2_000),
+                        FadeInMilliseconds = Math.Clamp(transition.FadeInMilliseconds, 0, 2_000),
+                        Curve = Enum.IsDefined(transition.Curve) ? transition.Curve : FadeSettings.Default.Curve
+                    },
                     SelectedApps = stored.SelectedApps?.Where(key => !string.IsNullOrWhiteSpace(key))
                         .Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? [],
                     Calibration = ValidateCalibration("Forward", stored.Calibration),

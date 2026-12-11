@@ -14,6 +14,8 @@ internal sealed class SystemMedia(Action signal, Action<string> log) : IDisposab
     private int _needsRefresh = 1;
     private long _nextId;
 
+    internal bool HasManager => _manager is not null;
+
     internal async Task<PlaybackSession[]?> ReadAsync()
     {
         if (_manager is not null && Interlocked.Exchange(ref _needsRefresh, 0) == 0)

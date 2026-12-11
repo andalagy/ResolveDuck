@@ -14,7 +14,7 @@ internal sealed class AudioMixer(Action<string> log) : IDisposable
     private MixerSession[] _sessions = [];
     private List<MMDevice> _devices = [];
 
-    internal MixerSession[]? Refresh()
+    internal MixerSession[]? Refresh(Action<IReadOnlyList<MixerSession>> retiring)
     {
         List<MMDevice> devices = [];
         List<MixerSession> sessions = [];
@@ -48,7 +48,7 @@ internal sealed class AudioMixer(Action<string> log) : IDisposable
                         }
 
                         var instance = control.GetSessionInstanceIdentifier;
-                        if (application is { } identity && instance.Length != 0)
+                        if (application is { } identity && !string.IsNullOrEmpty(instance))
                         {
                             sessions.Add(new MixerSession($"{endpointId}/{instance}", identity, control));
                             unused = null;
@@ -65,13 +65,18 @@ internal sealed class AudioMixer(Action<string> log) : IDisposable
                 }
             }
 
+            var discovered = sessions.DistinctBy(session => session.Id).ToArray();
+            var instanceIds = discovered.Select(session => session.Id).ToHashSet();
+            // Offer only exact old instances to the owner for restoration. A replacement
+            // session may have a different volume setting despite sharing the app identity.
+            retiring(_sessions.Where(session => !instanceIds.Contains(session.Id)).ToArray());
             Release(_sessions, _devices);
-            _sessions = sessions.DistinctBy(session => session.Id).ToArray();
-            foreach (var duplicate in sessions.Except(_sessions))
+            foreach (var duplicate in sessions.Except(discovered))
             {
                 duplicate.Dispose();
             }
 
+            _sessions = discovered;
             _devices = devices;
             return _sessions;
         }
@@ -129,7 +134,14 @@ internal sealed class AudioMixer(Action<string> log) : IDisposable
     {
         foreach (var session in sessions)
         {
-            session.Dispose();
+            try
+            {
+                session.Dispose();
+            }
+            catch (COMException error)
+            {
+                log($"An audio session disconnected ({error.GetType().Name})");
+            }
         }
 
         foreach (var device in devices)

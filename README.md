@@ -60,6 +60,14 @@ In **Diagnostics**, use the two connection tests to verify a fresh scripting res
 
 Diagnostics live in `%LOCALAPPDATA%\ResolveDuck\ResolveDuck.log`. Logs record connection and control events, timecode, and scripting exception messages. Review the log before sharing it. ResolveDuck stores preferences and the optional small calibration samples locally in the same folder. To uninstall, disable **Start with Windows**, exit from the tray, and delete the executable. You can remove `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Scripts\Utility\ResolveDuck.lua` and `%LOCALAPPDATA%\ResolveDuck` to remove the script and its local data.
 
+## Audio transitions
+
+**Settings → Audio Transitions** has independent fade-out and fade-in durations from 0 to 2,000 ms, four curves, and a live preview. Smooth transitions default to **Ease in-out**, with 150 ms out and 350 ms in. Playback delays are separate and retain their 0 ms pause and 160 ms resume defaults. **Test fade-out** previews the volume change on selected apps. **Test fade-in** restores it, and a preview releases automatically after 10 seconds.
+
+In **Pause & resume**, ResolveDuck fades to zero when it can uniquely match the selected Windows media session and audio session by application identity. It pauses via GSMTC, resumes its own confirmed pause, and restores the saved volume. If the match is missing or ambiguous, such as with multiple browser sessions, Diagnostics explains why it used direct pause or resume. **Volume ducking** fades selected external audio sessions to the ceiling and back without pausing their media. Per-session control leaves system master volume and Resolve’s audio alone.
+
+A reversed transition starts at the last applied level. ResolveDuck releases volume ownership if it detects a manual adjustment. Stop, deselection, app exit, and audio-session removal trigger restoration where Windows still exposes the owned session. Diagnostics show per-session volume and progress, plus command and restoration results.
+
 ## Releases
 
 GitHub Actions publishes each unpublished app version after the Windows builds and Lua bridge tests pass on main. The app project’s version determines the tag. The release includes the x64 and ARM64 ZIPs and SHA-256 checksums. The Publish Windows release workflow also accepts a version tag and a successful main build run for retries.

@@ -13,6 +13,7 @@ internal sealed class ResolveEngine
 {
     private readonly LocalFiles _files;
     private readonly MediaWorker _media;
+    private readonly ResolvePlaybackTrace _trace = new();
     private readonly ScriptBridge _menu;
     private readonly ScriptBridge _studio;
     private readonly CancellationTokenSource _stop = new();
@@ -29,6 +30,7 @@ internal sealed class ResolveEngine
     internal DetectedApp[] Apps => _media.Apps;
     internal string MediaStatus => _media.Status;
     internal string MediaDiagnostics => _media.Diagnostics;
+    internal string DiagnosticTrace => _trace.DescribeRecent();
 
     internal bool Suspended
     {
@@ -62,10 +64,10 @@ internal sealed class ResolveEngine
         _media = new MediaWorker(files.Log);
         _menuPrefix = $"ResolveDuck-{files.UserKey}-menu";
         var studioPrefix = $"ResolveDuck-{files.UserKey}-studio";
-        _menu = new ScriptBridge("Workspace", _menuPrefix, "menu", files.Log);
+        _menu = new ScriptBridge("Workspace", _menuPrefix, "menu", files.Log, trace: _trace);
         var windowProbe = new StudioWindowStateProbe();
         _studio = new ScriptBridge("Studio", studioPrefix, "studio", files.Log,
-            directDiagnostic: () => IsNativeDiagnostic(Config.Options.Detection), studioWindowState: windowProbe.Read);
+            directDiagnostic: () => IsNativeDiagnostic(Config.Options.Detection), studioWindowState: windowProbe.Read, trace: _trace);
         var fuScript = new StudioScript(studioPrefix, UseStudioWorker,
             () => _studio.State.Phase == BridgePhase.Listening,
             () => _studio.State.Phase == BridgePhase.Ready, files.Log);
@@ -119,11 +121,28 @@ internal sealed class ResolveEngine
 
     internal void ObserveShortcut(TransportKey key, nint window)
     {
+        var at = Clock.Now;
+        _trace.RecordKeyboard(key, at);
         if (!IsNativeDiagnostic(Config.Options.Detection))
         {
-            Volatile.Write(ref _hint, new TransportHint(key, window, Clock.Now));
+            Volatile.Write(ref _hint, new TransportHint(key, window, at));
         }
     }
+
+    internal void TestFadeOut()
+    {
+        var config = Config;
+        if (!config.Options.Enabled || Suspended || Volatile.Read(ref _calibrating) ||
+            IsNativeDiagnostic(config.Options.Detection))
+        {
+            _files.Log("Fade test · enable media control and finish diagnostics or calibration first");
+            return;
+        }
+
+        _media.TestFadeOut(config.SelectedApps, config.Options.Transition);
+    }
+
+    internal void TestFadeIn() => _media.TestFadeIn();
 
     internal void ResetStudioTimingComparison()
     {
@@ -260,6 +279,7 @@ internal sealed class ResolveEngine
                     {
                         Volatile.Write(ref _visual, null);
                         screen.Reset();
+                        _trace.RecordVisual(TimelineActivity.Unavailable, now);
                     }
 
                     continue;
@@ -291,7 +311,9 @@ internal sealed class ResolveEngine
                     _files.Log($"{reading.Status} · {error.Message}");
                 }
 
-                Volatile.Write(ref _visual, new VisualSample(calibration, reading, Clock.Now));
+                var observedAt = Clock.Now;
+                _trace.RecordVisual(reading.Activity, observedAt);
+                Volatile.Write(ref _visual, new VisualSample(calibration, reading, observedAt));
             }
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested)
@@ -311,6 +333,8 @@ internal sealed class ResolveEngine
         Configuration? previousConfig = null;
         DetectionMode? previousMode = null;
         long previousEngagement = 0;
+        TimelineActivity? previousTransport = null;
+        bool previousForcedRestore = false;
         var nextDiagnostics = TimeSpan.Zero;
         var signals = "";
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(12));
@@ -394,7 +418,7 @@ internal sealed class ResolveEngine
                     signals = $"Selected: {DetectionName(options.Detection)}   |   Active: {active}" +
                         $"\n{DescribeBridge("Studio", studio, now)}";
                     signals += diagnostic
-                        ? $"\n{_studio.StudioTimingComparison}\nScreen, keyboard inference and media control disabled"
+                        ? $"\n{_studio.StudioTimingComparison}\nScreen inference, keyboard inference and media control disabled"
                         : $"\n{DescribeBridge("Workspace", workspace, now)}\n{DescribeScreen(screen)}   |   Key: {key}";
                     nextDiagnostics = now + TimeSpan.FromMilliseconds(200);
                 }
@@ -415,11 +439,18 @@ internal sealed class ResolveEngine
                 }
 
                 var engagement = gate.Engaged ? gate.Engagement : 0;
-                if (previousEngagement != engagement || !ReferenceEquals(previousConfig, config))
+                // Loss of transport evidence releases through the normal fade. Explicit
+                // disable/suspension and fatal errors use immediate restoration.
+                var forceRestore = !enabled;
+                if (previousEngagement != engagement || !ReferenceEquals(previousConfig, config) ||
+                    previousTransport != decision.Activity || previousForcedRestore != forceRestore)
                 {
-                    _media.SetPlan(new MediaPlan(engagement, options.Mode, config.SelectedApps, options.DuckVolume / 100f));
+                    _media.SetPlan(new MediaPlan(engagement, options.Mode, config.SelectedApps, options.DuckVolume / 100f,
+                        options.Transition, forceRestore, decision.Activity));
                     previousEngagement = engagement;
                     previousConfig = config;
+                    previousTransport = decision.Activity;
+                    previousForcedRestore = forceRestore;
                 }
 
                 Volatile.Write(ref _status, new EngineStatus(decision.Activity, connection, suspended, active, signals));
@@ -430,7 +461,7 @@ internal sealed class ResolveEngine
         }
         catch (Exception error)
         {
-            _media.SetPlan(MediaPlan.Inactive);
+            _media.SetPlan(MediaPlan.Inactive with { RestoreImmediately = true });
             Volatile.Write(ref _status, new EngineStatus(TimelineActivity.Unavailable, "Detection error · see Diagnostics", false));
             _files.Log($"Resolve detector failed · {error.GetType().Name} · {error.Message}");
         }

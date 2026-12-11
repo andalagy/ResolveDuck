@@ -65,8 +65,7 @@ public partial class MainWindow : Window
             _ => 0
         };
         DuckVolume.Value = _settings.DuckVolume;
-        PauseDelay.Value = _settings.PauseDelay;
-        ResumeDelay.Value = _settings.ResumeDelay;
+        PopulateAudioTiming(_settings);
         AtLogon.IsChecked = _settings.StartWithWindows;
         ToTray.IsChecked = _settings.MinimizeToTray;
         HotkeyEnabled.IsChecked = _settings.ShortcutEnabled;
@@ -218,6 +217,9 @@ public partial class MainWindow : Window
             DuckVolume = (int)DuckVolume.Value,
             PauseDelay = (int)PauseDelay.Value,
             ResumeDelay = (int)ResumeDelay.Value,
+            Transition = new FadeSettings(SmoothTransitions.IsChecked == true,
+                (int)FadeOutDuration.Value, (int)FadeInDuration.Value,
+                FadeCurvePicker.SelectedValue is FadeCurve curve ? curve : FadeSettings.Default.Curve),
             StartWithWindows = start,
             MinimizeToTray = ToTray.IsChecked == true,
             ShortcutEnabled = HotkeyEnabled.IsChecked == true
@@ -231,6 +233,39 @@ public partial class MainWindow : Window
         {
             FinishCalibration();
         }
+    }
+
+    private void PopulateAudioTiming(Settings settings)
+    {
+        PauseDelay.Value = settings.PauseDelay;
+        ResumeDelay.Value = settings.ResumeDelay;
+        SmoothTransitions.IsChecked = settings.Transition.Enabled;
+        FadeOutDuration.Value = settings.Transition.FadeOutMilliseconds;
+        FadeInDuration.Value = settings.Transition.FadeInMilliseconds;
+        FadeCurvePicker.SelectedValue = settings.Transition.Curve;
+    }
+
+    private void ResetAudioTiming(object sender, RoutedEventArgs args)
+    {
+        var defaults = _settings with
+        {
+            PauseDelay = Settings.DefaultPauseDelay,
+            ResumeDelay = Settings.DefaultResumeDelay,
+            Transition = FadeSettings.Default
+        };
+
+        _initialized = false;
+        try
+        {
+            PopulateAudioTiming(defaults);
+        }
+        finally
+        {
+            _initialized = true;
+        }
+
+        ChangeSettings(defaults);
+        Notify("Audio transitions and delays reset to defaults");
     }
 
     private void AppSelectionChanged(object sender, RoutedEventArgs args)
@@ -279,10 +314,18 @@ public partial class MainWindow : Window
     private void RefreshSettingsUi()
     {
         var nativeDiagnostic = _settings.Detection == DetectionMode.StudioLocalDiagnostic;
+        var transitions = _settings.Transition;
         Master.Content = _settings.Enabled ? "Enabled" : "Disabled";
         DuckVolumeLabel.Text = $"{_settings.DuckVolume}%";
         PauseDelayLabel.Text = $"{_settings.PauseDelay} ms";
         ResumeDelayLabel.Text = $"{_settings.ResumeDelay} ms";
+        FadeOutLabel.Text = $"{transitions.FadeOutMilliseconds} ms";
+        FadeInLabel.Text = $"{transitions.FadeInMilliseconds} ms";
+        FadeOutPreview.Points = BuildFadePreview(transitions.Curve, transitions.FadeOutMilliseconds, fadeIn: false);
+        FadeInPreview.Points = BuildFadePreview(transitions.Curve, transitions.FadeInMilliseconds, fadeIn: true);
+        FadePreview.Opacity = transitions.Enabled ? 1 : 0.6;
+        TestFadeOutButton.IsEnabled = transitions.Enabled && !nativeDiagnostic;
+        TestFadeInButton.IsEnabled = transitions.Enabled && !nativeDiagnostic;
         DuckingLevel.Visibility = _settings.Mode == MediaMode.VolumeDucking ? Visibility.Visible : Visibility.Collapsed;
         InstallScriptButton.Visibility = _settings.Detection is DetectionMode.MenuScript or DetectionMode.HybridAutomatic
             ? Visibility.Visible : Visibility.Collapsed;
@@ -315,6 +358,34 @@ public partial class MainWindow : Window
             var reverse = _settings.ReverseCalibration is null ? "Reverse optional" : "Reverse saved";
             CalibrationHelp.Text = $"{forward} · {reverse}";
         }
+    }
+
+    private static PointCollection BuildFadePreview(FadeCurve curve, int duration, bool fadeIn)
+    {
+        const int steps = 32;
+        const double left = 4, right = 124, top = 4, bottom = 44;
+        var points = new PointCollection(steps + 1);
+        if (duration == 0)
+        {
+            var startY = fadeIn ? bottom : top;
+            var endY = fadeIn ? top : bottom;
+            points.Add(new Point(left, startY));
+            points.Add(new Point(left, endY));
+            points.Add(new Point(right, endY));
+        }
+        else
+        {
+            for (var step = 0; step <= steps; step++)
+            {
+                var progress = (double)step / steps;
+                var amount = FadeSettings.Evaluate(curve, progress);
+                var volume = fadeIn ? amount : 1 - amount;
+                points.Add(new Point(left + progress * (right - left), bottom - volume * (bottom - top)));
+            }
+        }
+
+        points.Freeze();
+        return points;
     }
 
     private void RefreshUi()
@@ -451,8 +522,7 @@ public partial class MainWindow : Window
 
     private nint HandleMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
-        if (!_exiting && message == ResolveKeyboard.InputMessage &&
-            _settings.Detection != DetectionMode.StudioLocalDiagnostic)
+        if (!_exiting && message == ResolveKeyboard.InputMessage)
         {
             _keyboard.Observe(lParam);
         }
@@ -629,6 +699,10 @@ public partial class MainWindow : Window
 
     private void TestScreen(object sender, RoutedEventArgs args) => _engine.TestScreen();
 
+    private void TestFadeOut(object sender, RoutedEventArgs args) => _engine.TestFadeOut();
+
+    private void TestFadeIn(object sender, RoutedEventArgs args) => _engine.TestFadeIn();
+
     private void ResetNativeTiming(object sender, RoutedEventArgs args)
     {
         _engine.ResetStudioTimingComparison();
@@ -644,7 +718,7 @@ public partial class MainWindow : Window
 
     private void CopyLog(object sender, RoutedEventArgs args)
     {
-        var log = $"{_engine.Status.Signals}\n{_engine.MediaDiagnostics}\n\n{_files.AllLogs()}";
+        var log = $"{_engine.Status.Signals}\n{_engine.MediaDiagnostics}\n\n{_engine.DiagnosticTrace}\n\n{_files.AllLogs()}";
         if (log.Length != 0)
         {
             try

@@ -1,6 +1,7 @@
 <Window x:Class="ResolveDuck.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:core="clr-namespace:ResolveDuck.Core;assembly=ResolveDuck.Core"
         Title="ResolveDuck"
         Width="690" Height="675" MinWidth="480" MinHeight="415"
         Background="{StaticResource Canvas}" Foreground="{StaticResource Text}"
@@ -185,6 +186,75 @@
                                         AutomationProperties.Name="Resume delay in milliseconds" Margin="0,0,9,0" />
                                 <TextBlock Grid.Row="1" Grid.Column="2" x:Name="ResumeDelayLabel" VerticalAlignment="Center" />
                             </Grid>
+                        </Border>
+                        <TextBlock Text="Audio transitions" Style="{StaticResource Heading}" Margin="0,0,0,6" />
+                        <Border Style="{StaticResource Card}" Margin="0,0,0,13">
+                            <StackPanel>
+                                <CheckBox x:Name="SmoothTransitions" Content="Enable smooth audio transitions"
+                                          Click="SettingsChanged" Margin="0,0,0,8" />
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="100" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="72" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="30" />
+                                        <RowDefinition Height="30" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Text="Fade out" VerticalAlignment="Center" />
+                                    <Slider Grid.Column="1" x:Name="FadeOutDuration" Minimum="0" Maximum="2000"
+                                            ValueChanged="SettingsChanged" TickFrequency="10" IsSnapToTickEnabled="True"
+                                            AutomationProperties.Name="Fade-out duration in milliseconds" Margin="0,0,9,0" />
+                                    <TextBlock Grid.Column="2" x:Name="FadeOutLabel" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Row="1" Text="Fade in" VerticalAlignment="Center" />
+                                    <Slider Grid.Row="1" Grid.Column="1" x:Name="FadeInDuration" Minimum="0" Maximum="2000"
+                                            ValueChanged="SettingsChanged" TickFrequency="10" IsSnapToTickEnabled="True"
+                                            AutomationProperties.Name="Fade-in duration in milliseconds" Margin="0,0,9,0" />
+                                    <TextBlock Grid.Row="1" Grid.Column="2" x:Name="FadeInLabel" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Row="2" Text="Fade curve" VerticalAlignment="Center" />
+                                    <ComboBox Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" x:Name="FadeCurvePicker"
+                                              SelectedValuePath="Tag" Style="{StaticResource DetectionPickerStyle}"
+                                              SelectionChanged="SettingsChanged" AutomationProperties.Name="Fade curve">
+                                        <ComboBoxItem Content="Linear" Tag="{x:Static core:FadeCurve.Linear}" />
+                                        <ComboBoxItem Content="Ease in" Tag="{x:Static core:FadeCurve.EaseIn}" />
+                                        <ComboBoxItem Content="Ease out" Tag="{x:Static core:FadeCurve.EaseOut}" />
+                                        <ComboBoxItem Content="Ease in-out" Tag="{x:Static core:FadeCurve.EaseInOut}" />
+                                    </ComboBox>
+                                </Grid>
+                                <UniformGrid x:Name="FadePreview" Columns="2" Margin="0,0,0,8">
+                                    <Border Background="{StaticResource Field}" CornerRadius="5" Padding="8,4" Margin="0,0,3,0">
+                                        <StackPanel AutomationProperties.Name="Fade-out volume preview">
+                                            <TextBlock Text="Fade out" Style="{StaticResource Subtle}" />
+                                            <Viewbox Height="49" Stretch="Fill">
+                                                <Canvas Width="128" Height="48">
+                                                    <Path Data="M 4,4 H 124 M 4,4 V 44 H 124" Stroke="{StaticResource Rule}" />
+                                                    <Polyline x:Name="FadeOutPreview" Stroke="{StaticResource Accent}"
+                                                              StrokeThickness="1.8" StrokeLineJoin="Round" />
+                                                </Canvas>
+                                            </Viewbox>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Background="{StaticResource Field}" CornerRadius="5" Padding="8,4" Margin="3,0,0,0">
+                                        <StackPanel AutomationProperties.Name="Fade-in volume preview">
+                                            <TextBlock Text="Fade in" Style="{StaticResource Subtle}" />
+                                            <Viewbox Height="49" Stretch="Fill">
+                                                <Canvas Width="128" Height="48">
+                                                    <Path Data="M 4,4 H 124 M 4,4 V 44 H 124" Stroke="{StaticResource Rule}" />
+                                                    <Polyline x:Name="FadeInPreview" Stroke="{StaticResource Good}"
+                                                              StrokeThickness="1.8" StrokeLineJoin="Round" />
+                                                </Canvas>
+                                            </Viewbox>
+                                        </StackPanel>
+                                    </Border>
+                                </UniformGrid>
+                                <WrapPanel>
+                                    <Button x:Name="TestFadeOutButton" Content="Test fade-out" Click="TestFadeOut" Margin="0,0,6,6" />
+                                    <Button x:Name="TestFadeInButton" Content="Test fade-in" Click="TestFadeIn" Margin="0,0,6,6" />
+                                    <Button Content="Reset audio timing to defaults" Click="ResetAudioTiming" Margin="0,0,0,6" />
+                                </WrapPanel>
+                            </StackPanel>
                         </Border>
                         <TextBlock Text="Windows" Style="{StaticResource Heading}" Margin="0,0,0,6" />
                         <Border Style="{StaticResource Card}">
