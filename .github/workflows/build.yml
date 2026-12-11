@@ -11,6 +11,7 @@ jobs:
   windows:
     runs-on: windows-latest
     strategy:
+      fail-fast: false
       matrix:
         runtime: [win-x64, win-arm64]
     steps:
@@ -20,7 +21,20 @@ jobs:
           global-json-file: global.json
       - name: Test and publish
         shell: pwsh
-        run: ./build.ps1 -Runtime ${{ matrix.runtime }}
+        run: |
+          $buildLog = Join-Path $env:RUNNER_TEMP 'resolveduck-build.log'
+          try {
+            ./build.ps1 -Runtime ${{ matrix.runtime }} 2>&1 | Tee-Object -FilePath $buildLog
+          } catch {
+            if (Test-Path $buildLog) {
+              Get-Content $buildLog | Select-String 'Failed |\[FAIL\]|Error Message:|Expected:|Actual:|\berror\b' |
+                Select-Object -Last 12 | ForEach-Object {
+                  $message = $_.Line.Trim().Replace('%', '%25')
+                  Write-Host "::error::$message"
+                }
+            }
+            throw
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: ResolveDuck-${{ matrix.runtime }}
