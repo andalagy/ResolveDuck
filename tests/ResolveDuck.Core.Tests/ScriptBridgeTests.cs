@@ -198,7 +198,8 @@ public sealed class ScriptBridgeTests
         Assert.Contains("key at start Key J", report);
         Assert.Contains("changes during interval Key K", report);
         Assert.Contains("Studio API recovered", report);
-        Assert.Equal(1, report.Split('\n').Count(line => line.EndsWith("] Visual Playing", StringComparison.Ordinal)));
+        Assert.Single(report.Split(Environment.NewLine),
+            line => line.EndsWith("] Visual Playing", StringComparison.Ordinal));
     }
 
     [WindowsFact]
